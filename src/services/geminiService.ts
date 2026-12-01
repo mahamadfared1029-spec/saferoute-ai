@@ -1,0 +1,629 @@
+import { GoogleGenAI } from '@google/genai';
+import {
+  CameraNode,
+  CameraStatus,
+  CorridorEdge,
+  EvacuationRoute,
+  ExitNode,
+  FloorPlan,
+  JunctionNode,
+  RoomNode,
+  RouteMode,
+} from '../types/hospital';
+import { parseDataUrl } from '../utils/imageUtils';
+
+const MODEL_CANDIDATES = [
+  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+] as const;
+
+const API_KEY_STORAGE_KEY = 'saferoute_gemini_api_key';
+
+function isTransientOrModelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('404') ||
+    msg.includes('NOT_FOUND') ||
+    msg.includes('high demand')
+  );
+}
+
+function formatGeminiError(err: unknown, fallback: string): Error {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: string } };
+    if (parsed?.error?.message) {
+      return new Error(parsed.error.message);
+    }
+  } catch {
+    // Not raw JSON
+  }
+  return new Error(raw || fallback);
+}
+
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  params: {
+    contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
+    config?: Parameters<GoogleGenAI['models']['generateContent']>[0]['config'];
+  }
+) {
+  let lastError: unknown;
+  for (let i = 0; i < MODEL_CANDIDATES.length; i++) {
+    const model = MODEL_CANDIDATES[i];
+    try {
+      return await ai.models.generateContent({
+        model,
+        contents: params.contents,
+        config: params.config,
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isTransientOrModelError(err) || i === MODEL_CANDIDATES.length - 1) {
+        throw formatGeminiError(err, 'Gemini request failed.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+  }
+  throw formatGeminiError(lastError, 'Gemini models are temporarily busy.');
+}
+
+export function getRuntimeApiKey(): string {
+  try {
+    return localStorage.getItem(API_KEY_STORAGE_KEY)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveRuntimeApiKey(key: string): void {
+  try {
+    const trimmed = key.trim();
+    if (trimmed) {
+      localStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
+    } else {
+      localStorage.removeItem(API_KEY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function getApiKey(): string | undefined {
+  const runtimeKey = getRuntimeApiKey();
+  if (runtimeKey.length > 0) {
+    return runtimeKey;
+  }
+  const envKey = import.meta.env.VITE_GEMINI_API_KEY;
+  if (typeof envKey === 'string' && envKey.trim().length > 0) {
+    return envKey.trim();
+  }
+  return undefined;
+}
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(getApiKey());
+}
+
+function getClient(): GoogleGenAI {
+  const apiKey = getApiKey();
+  if (!apiKey) {
+    throw new Error(
+      'Missing VITE_GEMINI_API_KEY in .env.local. Add your Gemini API key and restart the dev server.'
+    );
+  }
+  return new GoogleGenAI({ apiKey });
+}
+
+function clampCoord(value: unknown, fallback = 50): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(98, Math.max(2, Math.round(num * 10) / 10));
+}
+
+function stripJsonFences(raw: string): string {
+  return raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+}
+
+interface RawGeminiFloorPlan {
+  rooms?: Array<{
+    id?: string;
+    name?: string;
+    label?: string;
+    type?: string;
+    category?: string;
+    x?: number;
+    y?: number;
+    capacityNote?: string;
+  }>;
+  exits?: Array<{
+    id?: string;
+    name?: string;
+    label?: string;
+    x?: number;
+    y?: number;
+    stretcherAccessible?: boolean;
+    exitType?: string;
+    note?: string;
+  }>;
+  junctions?: Array<{
+    id?: string;
+    name?: string;
+    label?: string;
+    x?: number;
+    y?: number;
+  }>;
+  edges?: Array<{
+    id?: string;
+    fromId?: string;
+    toId?: string;
+    distanceMeters?: number;
+    stretcherAccessible?: boolean;
+    landmarkNote?: string;
+  }>;
+  cameras?: Array<{
+    id?: string;
+    label?: string;
+    zoneName?: string;
+    x?: number;
+    y?: number;
+    linkedEdgeId?: string;
+  }>;
+}
+
+function mapCategory(raw?: string): RoomNode['category'] {
+  const val = (raw ?? '').toLowerCase();
+  if (val.includes('icu')) return 'icu';
+  if (val.includes('er') || val.includes('emerg')) return 'er';
+  if (val.includes('surg') || val.includes('or')) return 'surgery';
+  if (val.includes('pharm')) return 'pharmacy';
+  if (val.includes('out')) return 'outpatient';
+  if (val.includes('ward')) return 'ward';
+  return 'other';
+}
+
+function mapExitType(raw?: string, stretcher?: boolean): ExitNode['exitType'] {
+  const val = (raw ?? '').toLowerCase();
+  if (val.includes('ramp')) return 'ramp';
+  if (val.includes('stair')) return 'stairs';
+  if (val.includes('elev')) return 'elevator';
+  return stretcher ? 'doors' : 'stairs';
+}
+
+/**
+ * Sends an uploaded floor plan image to Gemini 2.5 Flash and returns a sanitized,
+ * fully connected FloorPlan object with normalized 0-100 coordinates.
+ */
+export async function analyzeFloorPlanImage(
+  base64DataUrl: string,
+  hospitalName: string,
+  floorLabel: string
+): Promise<FloorPlan> {
+  const ai = getClient();
+  const { mimeType, data } = parseDataUrl(base64DataUrl);
+
+  const prompt = `You are an expert hospital safety architect and emergency evacuation planner.
+Inspect this hospital floor plan image carefully and extract a clean, connected evacuation graph using normalized percentage coordinates (0 to 100, where 0,0 is top-left and 100,100 is bottom-right).
+
+Return ONLY valid JSON with this exact structure:
+{
+  "rooms": [
+    { "id": "room-1", "name": "ICU", "type": "icu", "x": 20, "y": 35, "capacityNote": "Critical Care" }
+  ],
+  "exits": [
+    { "id": "exit-1", "name": "East Exit Ramp", "x": 92, "y": 50, "stretcherAccessible": true, "exitType": "ramp", "note": "Ground ramp" }
+  ],
+  "junctions": [
+    { "id": "j-1", "name": "Central Hallway", "x": 50, "y": 50 }
+  ],
+  "edges": [
+    { "id": "edge-1", "fromId": "room-1", "toId": "j-1", "distanceMeters": 18, "stretcherAccessible": true, "landmarkNote": "Main Corridor" }
+  ],
+  "cameras": [
+    { "id": "cam-01", "label": "CAM 01", "zoneName": "Main Corridor", "x": 45, "y": 48, "linkedEdgeId": "edge-1" }
+  ]
+}
+
+Rules:
+- Identify 4 to 8 major rooms/wards visible on the plan.
+- Identify all visible exits, stairwells, or ramps (at least 2 if visible).
+- Place corridor junctions along hallways so edges follow real hallways and never cut through walls.
+- Ensure every room can reach at least one exit through the edges graph (fully connected).
+- Recommend 4 CCTV camera positions along key corridors, each with a valid "linkedEdgeId" from "edges".
+- Keep all x and y numbers strictly between 2 and 98.`;
+
+  const response = await generateContentWithRetry(ai, {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { inlineData: { mimeType, data } },
+          { text: prompt },
+        ],
+      },
+    ],
+    config: {
+      responseMimeType: 'application/json',
+    },
+  });
+
+  const rawText = response.text;
+  if (!rawText) {
+    throw new Error('Gemini returned an empty response for floor plan analysis.');
+  }
+
+  let parsed: RawGeminiFloorPlan;
+  try {
+    parsed = JSON.parse(stripJsonFences(rawText)) as RawGeminiFloorPlan;
+  } catch {
+    throw new Error('Gemini returned invalid JSON. Please try analyzing again.');
+  }
+
+  const planId = `ai-${Date.now()}`;
+
+  const rooms: RoomNode[] = (parsed.rooms ?? []).slice(0, 12).map((r, idx) => {
+    const label = (r.name || r.label || `Sector ${idx + 1}`).trim();
+    const x = clampCoord(r.x, 20 + (idx % 3) * 25);
+    const y = clampCoord(r.y, 25 + Math.floor(idx / 3) * 25);
+    return {
+      id: (r.id || `room-${idx + 1}`).trim(),
+      label,
+      shortLabel: label.length > 22 ? label.slice(0, 20).trim() : label,
+      category: mapCategory(r.type || r.category || label),
+      x,
+      y,
+      capacityNote: r.capacityNote || 'AI Detected Sector',
+    };
+  });
+
+  if (rooms.length === 0) {
+    rooms.push({
+      id: 'room-1',
+      label: 'Primary Ward',
+      shortLabel: 'Primary Ward',
+      category: 'ward',
+      x: 20,
+      y: 50,
+      capacityNote: 'Default Origin',
+    });
+  }
+
+  const exits: ExitNode[] = (parsed.exits ?? []).slice(0, 8).map((ex, idx) => {
+    const label = (ex.name || ex.label || `EXIT ${idx + 1}`).trim();
+    const stretcher = Boolean(ex.stretcherAccessible ?? true);
+    return {
+      id: (ex.id || `exit-${idx + 1}`).trim(),
+      label,
+      shortLabel: label.length > 22 ? label.slice(0, 20).trim() : label,
+      x: clampCoord(ex.x, 90),
+      y: clampCoord(ex.y, 20 + idx * 30),
+      exitType: mapExitType(ex.exitType || label, stretcher),
+      stretcherAccessible: stretcher,
+      status: 'open',
+      note: ex.note || (stretcher ? 'Step-free / Gurney Ready' : 'Stairs / Standard Exit'),
+    };
+  });
+
+  if (exits.length === 0) {
+    exits.push({
+      id: 'exit-1',
+      label: 'EXIT 1 (Main)',
+      shortLabel: 'Exit 1',
+      x: 92,
+      y: 50,
+      exitType: 'doors',
+      stretcherAccessible: true,
+      status: 'open',
+      note: 'Primary Exit',
+    });
+  }
+
+  const junctions: JunctionNode[] = (parsed.junctions ?? []).slice(0, 16).map((j, idx) => ({
+    id: (j.id || `j-${idx + 1}`).trim(),
+    label: (j.name || j.label || `Corridor ${idx + 1}`).trim(),
+    x: clampCoord(j.x, 50),
+    y: clampCoord(j.y, 50),
+  }));
+
+  const validNodeIds = new Set<string>([
+    ...rooms.map((r) => r.id),
+    ...exits.map((e) => e.id),
+    ...junctions.map((j) => j.id),
+  ]);
+
+  const edges: CorridorEdge[] = (parsed.edges ?? [])
+    .filter(
+      (e) =>
+        e.fromId &&
+        e.toId &&
+        e.fromId !== e.toId &&
+        validNodeIds.has(e.fromId) &&
+        validNodeIds.has(e.toId)
+    )
+    .map((e, idx) => ({
+      id: (e.id || `edge-${idx + 1}`).trim(),
+      fromId: e.fromId!,
+      toId: e.toId!,
+      distanceMeters: Math.max(4, Math.min(120, Math.round(Number(e.distanceMeters) || 15))),
+      stretcherAccessible: e.stretcherAccessible !== false,
+      landmarkNote: e.landmarkNote || 'Hospital Corridor',
+    }));
+
+  // Guarantee fallback connectivity if Gemini omitted edges
+  if (edges.length === 0) {
+    const anchor = junctions[0]?.id ?? exits[0].id;
+    rooms.forEach((r, idx) => {
+      edges.push({
+        id: `edge-auto-r-${idx + 1}`,
+        fromId: r.id,
+        toId: anchor,
+        distanceMeters: 18,
+        stretcherAccessible: true,
+        landmarkNote: `${r.shortLabel} Corridor`,
+      });
+    });
+    if (junctions[0]) {
+      exits.forEach((ex, idx) => {
+        edges.push({
+          id: `edge-auto-e-${idx + 1}`,
+          fromId: junctions[0].id,
+          toId: ex.id,
+          distanceMeters: 20,
+          stretcherAccessible: ex.stretcherAccessible,
+          landmarkNote: `Route to ${ex.shortLabel}`,
+        });
+      });
+    }
+  }
+
+  const validEdgeIds = new Set(edges.map((e) => e.id));
+  const fallbackEdgeId = edges[0]?.id ?? '';
+
+  const cameras: CameraNode[] = (parsed.cameras ?? []).slice(0, 4).map((c, idx) => ({
+    id: (c.id || `cam-${String(idx + 1).padStart(2, '0')}`).trim(),
+    label: (c.label || `CAM ${String(idx + 1).padStart(2, '0')}`).trim(),
+    zoneName: (c.zoneName || `Corridor ${idx + 1}`).trim(),
+    x: clampCoord(c.x, 30 + idx * 15),
+    y: clampCoord(c.y, 45),
+    coneAngleDeg: 90,
+    linkedEdgeId: c.linkedEdgeId && validEdgeIds.has(c.linkedEdgeId) ? c.linkedEdgeId : fallbackEdgeId,
+    status: 'clear',
+    referencePhotos: [],
+  }));
+
+  while (cameras.length < 4) {
+    const idx = cameras.length;
+    cameras.push({
+      id: `cam-${String(idx + 1).padStart(2, '0')}`,
+      label: `CAM ${String(idx + 1).padStart(2, '0')}`,
+      zoneName: `Corridor ${idx + 1}`,
+      x: clampCoord(25 + idx * 18, 50),
+      y: 50,
+      coneAngleDeg: 90,
+      linkedEdgeId: edges[idx % edges.length]?.id ?? fallbackEdgeId,
+      status: 'clear',
+      referencePhotos: [],
+    });
+  }
+
+  const primaryCam = cameras[0];
+
+  return {
+    id: planId,
+    hospitalName: hospitalName.trim(),
+    floorLabel: floorLabel.trim(),
+    subtitle: `${floorLabel.trim()} • AI-parsed evacuation blueprint`,
+    imageUrl: base64DataUrl,
+    rooms,
+    exits,
+    junctions,
+    edges,
+    cameras,
+    defaultOriginRoomId: rooms[0].id,
+    simulatedHazard: {
+      cameraId: primaryCam.id,
+      status: 'fire',
+      hazardTitle: 'HAZARD: ACTIVE FIRE',
+      hazardDetail: `${primaryCam.zoneName} Blocked • ${primaryCam.label} Alert`,
+      zoneBox: {
+        x: Math.max(2, Math.min(80, primaryCam.x - 9)),
+        y: Math.max(2, Math.min(78, primaryCam.y - 9)),
+        width: 18,
+        height: 18,
+      },
+    },
+  };
+}
+
+export interface CorridorPhotoAnalysis {
+  description: string;
+  stretcherAccessible: boolean;
+}
+
+/**
+ * Analyzes a corridor, door, or hallway photo with Gemini Vision to produce
+ * a concise 1-sentence landmark description and stretcher accessibility assessment.
+ */
+export async function describeCorridorPhoto(
+  base64DataUrl: string
+): Promise<CorridorPhotoAnalysis> {
+  const ai = getClient();
+  const { mimeType, data } = parseDataUrl(base64DataUrl);
+
+  const prompt = `Inspect this hospital corridor, doorway, or hallway photo for emergency evacuation guidance.
+Return ONLY valid JSON:
+{
+  "description": "One concise sentence describing physical landmarks, doors, signage, and obstacles (e.g., 'Wide double doors with green exit sign, wheelchair-accessible hallway, fire extinguisher on left wall').",
+  "stretcherAccessible": true
+}`;
+
+  const response = await generateContentWithRetry(ai, {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { inlineData: { mimeType, data } },
+          { text: prompt },
+        ],
+      },
+    ],
+    config: {
+      responseMimeType: 'application/json',
+    },
+  });
+
+  const rawText = response.text;
+  if (!rawText) {
+    throw new Error('Gemini returned an empty response for corridor photo analysis.');
+  }
+
+  try {
+    const parsed = JSON.parse(stripJsonFences(rawText)) as Partial<CorridorPhotoAnalysis>;
+    return {
+      description:
+        typeof parsed.description === 'string' && parsed.description.trim()
+          ? parsed.description.trim()
+          : 'Hospital corridor segment inspected.',
+      stretcherAccessible: Boolean(parsed.stretcherAccessible ?? true),
+    };
+  } catch {
+    throw new Error('Could not parse corridor photo analysis JSON from Gemini.');
+  }
+}
+
+export interface CameraFrameAnalysis {
+  status: CameraStatus;
+  summary: string;
+}
+
+/**
+ * Analyzes a live or test CCTV snapshot for fire, smoke, or physical blockage.
+ */
+export async function analyzeCameraFrame(
+  base64DataUrl: string,
+  cameraLabel: string,
+  zoneName: string
+): Promise<CameraFrameAnalysis> {
+  const ai = getClient();
+  const { mimeType, data } = parseDataUrl(base64DataUrl);
+
+  const prompt = `You are SafeRoute AI's hospital CCTV hazard detection model.
+Inspect this camera frame from ${cameraLabel} (${zoneName}).
+Classify the corridor state strictly as one of: "clear", "smoke", "fire", or "blocked".
+Return ONLY valid JSON:
+{
+  "status": "clear",
+  "summary": "Short 1-sentence clinical observation (e.g., 'Active fire and dense smoke blocking corridor' or 'Corridor clear and unobstructed')."
+}`;
+
+  const response = await generateContentWithRetry(ai, {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { inlineData: { mimeType, data } },
+          { text: prompt },
+        ],
+      },
+    ],
+    config: {
+      responseMimeType: 'application/json',
+    },
+  });
+
+  const rawText = response.text;
+  if (!rawText) {
+    throw new Error('Gemini returned an empty response for CCTV frame analysis.');
+  }
+
+  try {
+    const parsed = JSON.parse(stripJsonFences(rawText)) as {
+      status?: string;
+      summary?: string;
+    };
+    const s = (parsed.status ?? 'clear').toLowerCase();
+    const status: CameraStatus =
+      s === 'fire' || s === 'smoke' || s === 'blocked' ? s : 'clear';
+    return {
+      status,
+      summary:
+        typeof parsed.summary === 'string' && parsed.summary.trim()
+          ? parsed.summary.trim()
+          : status === 'clear'
+          ? 'Corridor clear and unobstructed.'
+          : `${status.toUpperCase()} detected in ${zoneName}.`,
+    };
+  } catch {
+    throw new Error('Could not parse CCTV frame analysis JSON from Gemini.');
+  }
+}
+
+/**
+ * Answers incident commander questions using the active floor plan, camera statuses,
+ * corridor reference descriptions, and computed evacuation route.
+ */
+export async function askGuidanceAgent(
+  question: string,
+  floorPlan: FloorPlan,
+  route: EvacuationRoute | null,
+  routeMode: RouteMode,
+  isEmergency: boolean
+): Promise<string> {
+  const ai = getClient();
+
+  const contextSummary = {
+    hospital: `${floorPlan.hospitalName} — ${floorPlan.floorLabel}`,
+    mode: isEmergency ? 'EVACUATION ACTIVE' : 'ALL CLEAR / STANDBY',
+    routePreference: routeMode === 'stretcher' ? 'Stretcher / Wheelchair Safe' : 'Standard Walking',
+    rooms: floorPlan.rooms.map((r) => ({
+      name: r.label,
+      capacity: r.capacityNote,
+      beds: r.bedCount ?? null,
+    })),
+    exits: floorPlan.exits.map((e) => ({
+      name: e.label,
+      status: e.status,
+      stretcherAccessible: e.stretcherAccessible,
+      note: e.note,
+    })),
+    cameras: floorPlan.cameras.map((c) => ({
+      label: c.label,
+      zone: c.zoneName,
+      status: c.status,
+      lastAnalysis: c.lastAnalysis ?? null,
+      landmarks: c.referencePhotos.map((p) => p.caption),
+    })),
+    computedRoute: route
+      ? {
+          origin: route.originRoom.label,
+          exit: route.exit.label,
+          distanceMeters: route.totalMeters,
+          estimatedSeconds: route.estimatedSeconds,
+          steps: route.steps.map((s) => s.text),
+        }
+      : null,
+  };
+
+  const prompt = `You are SafeRoute AI, a clinical hospital emergency evacuation assistant.
+Answer the operator's question concisely (2-3 sentences max) using ONLY the verified floor plan telemetry below. Be direct, calm, and actionable.
+
+TELEMETRY:
+${JSON.stringify(contextSummary)}
+
+OPERATOR QUESTION:
+${question}`;
+
+  const response = await generateContentWithRetry(ai, {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+  });
+
+  return response.text?.trim() || 'Unable to generate guidance at this moment.';
+}
