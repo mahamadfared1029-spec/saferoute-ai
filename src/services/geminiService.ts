@@ -46,13 +46,13 @@ function getEnvOpenRouterKey(): string {
 
 export function getAISettings(): AISettings {
   try {
-    const provider = (localStorage.getItem(PROVIDER_STORAGE_KEY) as AIProvider) || 'auto';
+    // Always route automatically across available configured providers
+    const provider: AIProvider = 'auto';
     const ollamaUrl = localStorage.getItem(OLLAMA_URL_STORAGE_KEY)?.trim() || 'http://localhost:11434';
     const ollamaModel = localStorage.getItem(OLLAMA_MODEL_STORAGE_KEY)?.trim() || 'llama3.2-vision';
     const groqApiKey = localStorage.getItem(GROQ_KEY_STORAGE_KEY)?.trim() || '';
     const openrouterApiKey = localStorage.getItem(OPENROUTER_KEY_STORAGE_KEY)?.trim() || '';
-    const defaultCloudModel =
-      provider === 'groq' ? 'qwen/qwen3.8-27b' : 'google/gemma-4-31b-it:free';
+    const defaultCloudModel = 'google/gemma-4-31b-it:free';
     const cloudModel = localStorage.getItem(CLOUD_MODEL_STORAGE_KEY)?.trim() || defaultCloudModel;
     return { provider, ollamaUrl, ollamaModel, groqApiKey, openrouterApiKey, cloudModel };
   } catch {

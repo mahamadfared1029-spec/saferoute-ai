@@ -13,19 +13,13 @@ import {
   Sparkles,
   Trash2,
   Upload,
-  KeyRound,
   Link2,
 } from 'lucide-react';
 import { CameraNode, ExitNode, FloorPlan, RoomNode } from '../types/hospital';
 import {
-  AIProvider,
   analyzeFloorPlanImage,
   describeCorridorPhoto,
-  getAISettings,
-  getRuntimeApiKey,
   isGeminiConfigured,
-  saveAISettings,
-  saveRuntimeApiKey,
 } from '../services/geminiService';
 import {
   compressCorridorPhoto,
@@ -76,16 +70,6 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
     editingPlan.cameras[0]?.id ?? null
   );
   const [analyzingCamId, setAnalyzingCamId] = useState<string | null>(null);
-  const [runtimeKeyInput, setRuntimeKeyInput] = useState<string>(() => getRuntimeApiKey());
-  const [keySavedFlash, setKeySavedFlash] = useState(false);
-  const [aiProvider, setAiProvider] = useState<AIProvider>(() => getAISettings().provider);
-  const [ollamaUrl, setOllamaUrl] = useState<string>(() => getAISettings().ollamaUrl);
-  const [ollamaModel, setOllamaModel] = useState<string>(() => getAISettings().ollamaModel);
-  const [groqApiKey, setGroqApiKey] = useState<string>(() => getAISettings().groqApiKey);
-  const [openrouterApiKey, setOpenrouterApiKey] = useState<string>(
-    () => getAISettings().openrouterApiKey
-  );
-  const [cloudModel, setCloudModel] = useState<string>(() => getAISettings().cloudModel);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -448,121 +432,6 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
               >
                 Save & Activate
               </button>
-            )}
-          </div>
-
-          {/* AI Provider & Runtime Key / Cloud / Ollama Config */}
-          <div className="pt-2 border-t border-[#F1F5F9] flex flex-col gap-1.5">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10.5px] font-semibold text-[#64748B] shrink-0">
-                AI Engine:
-              </span>
-              <select
-                value={aiProvider}
-                onChange={(e) => {
-                  const next = e.target.value as AIProvider;
-                  setAiProvider(next);
-                  const nextModel =
-                    next === 'openrouter'
-                      ? 'google/gemma-4-31b-it:free'
-                      : next === 'groq'
-                      ? 'qwen/qwen3.8-27b'
-                      : cloudModel;
-                  setCloudModel(nextModel);
-                  saveAISettings({ provider: next, cloudModel: nextModel });
-                }}
-                className="flex-1 h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-medium text-[#0F172A] focus:outline-none focus:border-[#0D9488]"
-              >
-                <option value="auto">Auto (Gemini → Groq/OpenRouter → Ollama)</option>
-                <option value="groq">Groq (Free Open-Source Llama Vision)</option>
-                <option value="openrouter">OpenRouter (Free Qwen/Llama Vision)</option>
-                <option value="ollama">Ollama (Local Open-Source • Unlimited)</option>
-                <option value="gemini">Gemini Cloud Only</option>
-              </select>
-            </div>
-
-            {aiProvider === 'ollama' && (
-              <div className="grid grid-cols-2 gap-1.5">
-                <input
-                  type="text"
-                  value={ollamaUrl}
-                  onChange={(e) => {
-                    setOllamaUrl(e.target.value);
-                    saveAISettings({ ollamaUrl: e.target.value });
-                  }}
-                  placeholder="http://localhost:11434"
-                  className="h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#0F172A] focus:outline-none focus:border-[#0D9488]"
-                />
-                <input
-                  type="text"
-                  value={ollamaModel}
-                  onChange={(e) => {
-                    setOllamaModel(e.target.value);
-                    saveAISettings({ ollamaModel: e.target.value });
-                  }}
-                  placeholder="llama3.2-vision"
-                  className="h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#0F172A] focus:outline-none focus:border-[#0D9488]"
-                />
-              </div>
-            )}
-
-            {(aiProvider === 'groq' || aiProvider === 'openrouter' || aiProvider === 'auto') && (
-              <div className="grid grid-cols-2 gap-1.5">
-                <input
-                  type="password"
-                  value={aiProvider === 'groq' ? groqApiKey : openrouterApiKey}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (aiProvider === 'groq') {
-                      setGroqApiKey(val);
-                      saveAISettings({ groqApiKey: val });
-                    } else {
-                      setOpenrouterApiKey(val);
-                      saveAISettings({ openrouterApiKey: val });
-                    }
-                  }}
-                  placeholder={
-                    aiProvider === 'groq'
-                      ? 'Groq Key (gsk_...)'
-                      : 'OpenRouter Key (sk-or-...)'
-                  }
-                  className="h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#0D9488]"
-                />
-                <input
-                  type="text"
-                  value={cloudModel}
-                  onChange={(e) => {
-                    setCloudModel(e.target.value);
-                    saveAISettings({ cloudModel: e.target.value });
-                  }}
-                  placeholder="Model ID"
-                  className="h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#0F172A] focus:outline-none focus:border-[#0D9488]"
-                />
-              </div>
-            )}
-
-            {(aiProvider === 'gemini' || aiProvider === 'auto') && (
-              <div className="flex items-center gap-1.5">
-                <KeyRound className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <input
-                  type="password"
-                  value={runtimeKeyInput}
-                  onChange={(e) => setRuntimeKeyInput(e.target.value)}
-                  placeholder="Optional: Override Gemini API key (AQ...)"
-                  className="flex-1 h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#0D9488]"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    saveRuntimeApiKey(runtimeKeyInput);
-                    setKeySavedFlash(true);
-                    window.setTimeout(() => setKeySavedFlash(false), 1800);
-                  }}
-                  className="h-7 px-2.5 rounded-md bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-[11px] font-medium cursor-pointer shrink-0"
-                >
-                  {keySavedFlash ? 'Saved' : 'Set Key'}
-                </button>
-              </div>
             )}
           </div>
         </div>
