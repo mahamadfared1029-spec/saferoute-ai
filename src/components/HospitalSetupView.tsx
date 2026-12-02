@@ -460,9 +460,9 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
                   setAiProvider(next);
                   const nextModel =
                     next === 'openrouter'
-                      ? 'qwen/qwen2.5-vl-32b-instruct:free'
+                      ? 'google/gemma-4-31b-it:free'
                       : next === 'groq'
-                      ? 'meta-llama/llama-4-scout-17b-16e-instruct'
+                      ? 'qwen/qwen3.8-27b'
                       : cloudModel;
                   setCloudModel(nextModel);
                   saveAISettings({ provider: next, cloudModel: nextModel });

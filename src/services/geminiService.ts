@@ -50,8 +50,8 @@ export function getAISettings(): AISettings {
     const cloudApiKey = localStorage.getItem(CLOUD_KEY_STORAGE_KEY)?.trim() || '';
     const defaultCloudModel =
       provider === 'openrouter'
-        ? 'qwen/qwen2.5-vl-32b-instruct:free'
-        : 'meta-llama/llama-4-scout-17b-16e-instruct';
+        ? 'google/gemma-4-31b-it:free'
+        : 'qwen/qwen3.8-27b';
     const cloudModel = localStorage.getItem(CLOUD_MODEL_STORAGE_KEY)?.trim() || defaultCloudModel;
     return { provider, ollamaUrl, ollamaModel, cloudApiKey, cloudModel };
   } catch {
@@ -60,7 +60,7 @@ export function getAISettings(): AISettings {
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'llama3.2-vision',
       cloudApiKey: '',
-      cloudModel: 'meta-llama/llama-4-scout-17b-16e-instruct',
+      cloudModel: 'google/gemma-4-31b-it:free',
     };
   }
 }
@@ -283,7 +283,7 @@ async function runVisionOrText(
     return callOpenAICompatible(
       'https://api.groq.com/openai/v1/chat/completions',
       groqKey,
-      cloudModel || 'meta-llama/llama-4-scout-17b-16e-instruct',
+      cloudModel || 'qwen/qwen3.8-27b',
       prompt,
       base64DataUrl,
       expectJson
@@ -291,14 +291,27 @@ async function runVisionOrText(
   }
 
   if (provider === 'openrouter') {
-    return callOpenAICompatible(
-      'https://openrouter.ai/api/v1/chat/completions',
-      openRouterKey,
-      cloudModel || 'qwen/qwen2.5-vl-32b-instruct:free',
-      prompt,
-      base64DataUrl,
-      expectJson
-    );
+    const candidates = [
+      cloudModel || 'google/gemma-4-31b-it:free',
+      'google/gemma-4-26b-a4b-it:free',
+      'nvidia/nemotron-3.5-super-vl:free',
+    ];
+    let lastOrErr: unknown;
+    for (const m of candidates) {
+      try {
+        return await callOpenAICompatible(
+          'https://openrouter.ai/api/v1/chat/completions',
+          openRouterKey,
+          m,
+          prompt,
+          base64DataUrl,
+          expectJson
+        );
+      } catch (err) {
+        lastOrErr = err;
+      }
+    }
+    throw lastOrErr instanceof Error ? lastOrErr : new Error('OpenRouter free vision models failed.');
   }
 
   const tryGemini = async (): Promise<string> => {
@@ -323,16 +336,18 @@ async function runVisionOrText(
     return tryGemini();
   }
 
-  // Auto mode: Groq (fast free Llama 4 Vision) -> OpenRouter (:free) -> Gemini -> Ollama
+  // Auto mode:
+  // - For text-only Q&A: try Groq (qwen/qwen3.8-27b) first
+  // - For Vision (images): try OpenRouter free vision models first
   let lastErr: unknown;
-  if (groqKey) {
+  if (!base64DataUrl && groqKey) {
     try {
       return await callOpenAICompatible(
         'https://api.groq.com/openai/v1/chat/completions',
         groqKey,
-        'meta-llama/llama-4-scout-17b-16e-instruct',
+        'qwen/qwen3.8-27b',
         prompt,
-        base64DataUrl,
+        undefined,
         expectJson
       );
     } catch (err) {
@@ -341,17 +356,23 @@ async function runVisionOrText(
   }
 
   if (openRouterKey) {
-    try {
-      return await callOpenAICompatible(
-        'https://openrouter.ai/api/v1/chat/completions',
-        openRouterKey,
-        'qwen/qwen2.5-vl-32b-instruct:free',
-        prompt,
-        base64DataUrl,
-        expectJson
-      );
-    } catch (err) {
-      lastErr = err;
+    for (const m of [
+      'google/gemma-4-31b-it:free',
+      'google/gemma-4-26b-a4b-it:free',
+      'nvidia/nemotron-3.5-super-vl:free',
+    ]) {
+      try {
+        return await callOpenAICompatible(
+          'https://openrouter.ai/api/v1/chat/completions',
+          openRouterKey,
+          m,
+          prompt,
+          base64DataUrl,
+          expectJson
+        );
+      } catch (err) {
+        lastErr = err;
+      }
     }
   }
 
