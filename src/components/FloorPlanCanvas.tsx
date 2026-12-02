@@ -60,7 +60,7 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
   return (
     <div className="bg-white border border-[#E2E8F0] rounded-2xl shadow-sm p-4 flex flex-col h-full min-h-0">
       {/* Header */}
-      <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#F1F5F9] shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F1F5F9] shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-[#F1F5F9] text-[#0D9488] flex items-center justify-center shrink-0">
             <MapIcon className="w-4 h-4" />
@@ -117,7 +117,7 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
       </div>
 
       {/* Interactive Blueprint / Floor Plan Canvas */}
-      <div className="relative flex-1 w-full mt-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl overflow-hidden select-none min-h-0">
+      <div className="relative flex-1 w-full mt-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl overflow-hidden select-none min-h-[320px] sm:min-h-[420px] lg:min-h-0">
         {/* Subtle Architectural Grid */}
         <svg
           className="absolute inset-0 w-full h-full opacity-50 pointer-events-none"
@@ -562,8 +562,8 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
           })}
         </svg>
 
-        {/* Bottom Floating Toolbar: Route Mode Toggle & Legend */}
-        <div className="absolute bottom-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+        {/* Bottom Floating Toolbar: Route Mode Toggle & Legend (desktop overlay) */}
+        <div className="hidden sm:flex absolute bottom-2.5 left-2.5 right-2.5 flex-wrap items-center justify-between gap-2 pointer-events-none">
           {/* Segmented Route Mode Switch */}
           <div className="pointer-events-auto bg-white/95 backdrop-blur-md border border-[#E2E8F0] shadow-sm p-1 rounded-full flex items-center gap-1">
             <button
@@ -610,6 +610,48 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
               <span>Offline Path</span>
             </div>
           </div>
+        </div>
+        {/* Mobile-only Route Mode Toggle & Legend below canvas so it never covers the map */}
+      </div>
+      <div className="flex sm:hidden flex-col gap-2 pt-3 shrink-0">
+        <div className="bg-[#F8FAFC] border border-[#E2E8F0] p-1 rounded-xl flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onChangeRouteMode('standard')}
+            className={`flex-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium transition-all ${
+              routeMode === 'standard'
+                ? 'bg-[#0D9488] text-white font-semibold shadow-sm'
+                : 'text-[#64748B]'
+            }`}
+          >
+            Standard Route
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeRouteMode('stretcher')}
+            className={`flex-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium flex items-center justify-center gap-1 transition-all ${
+              routeMode === 'stretcher'
+                ? 'bg-[#0D9488] text-white font-semibold shadow-sm'
+                : 'text-[#64748B]'
+            }`}
+          >
+            <Accessibility className="w-3.5 h-3.5" />
+            <span>Stretcher Safe</span>
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-3 text-[10.5px] font-medium text-[#475569]">
+          <span className="flex items-center gap-1">
+            <span className="w-2 h-2 rounded-full bg-[#10B981]" /> Safe Path
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="w-2 h-2 rounded-full bg-[#EF4444]" /> Hazard
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="w-2 h-2 rounded-full bg-[#0D9488]" /> CCTV
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="w-2.5 h-1 rounded bg-[#94A3B8]" /> Offline
+          </span>
         </div>
       </div>
     </div>

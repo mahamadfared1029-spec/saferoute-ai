@@ -24,26 +24,26 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleEmergency,
 }) => {
   return (
-    <header className="sticky top-0 z-40 h-14 w-full bg-white border-b border-[#E2E8F0] px-6 flex items-center justify-between">
+    <header className="sticky top-0 z-40 w-full bg-white border-b border-[#E2E8F0] px-3 sm:px-6 py-2 lg:py-0 lg:h-14 flex flex-wrap items-center justify-between gap-2">
       {/* Left: Brand + Floor Plan Switcher */}
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0 max-w-full">
         <div className="flex items-center gap-2 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-[#0D9488] flex items-center justify-center text-white shadow-sm">
             <ShieldCheck className="w-5 h-5" />
           </div>
-          <span className="text-[16px] font-bold tracking-tight text-[#0F172A]">
+          <span className="text-[15px] sm:text-[16px] font-bold tracking-tight text-[#0F172A]">
             SafeRoute AI
           </span>
         </div>
 
-        <span className="text-[#CBD5E1] select-none">/</span>
+        <span className="text-[#CBD5E1] select-none hidden sm:inline">/</span>
 
-        <div className="relative inline-flex items-center min-w-0">
+        <div className="relative inline-flex items-center min-w-0 flex-1 sm:flex-initial">
           <select
             aria-label="Select Hospital Floor Plan"
             value={activeFloorPlanId}
             onChange={(e) => onSelectFloorPlan(e.target.value)}
-            className="appearance-none bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] text-[#0F172A] text-[13px] font-medium pl-3 pr-8 py-1.5 rounded-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20 focus:border-[#0D9488] transition-colors truncate max-w-[320px]"
+            className="appearance-none bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] text-[#0F172A] text-[12px] sm:text-[13px] font-medium pl-2.5 pr-7 py-1.5 rounded-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20 focus:border-[#0D9488] transition-colors truncate max-w-[180px] sm:max-w-[280px] lg:max-w-[320px]"
           >
             {floorPlans.map((fp) => (
               <option key={fp.id} value={fp.id}>

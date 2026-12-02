@@ -185,11 +185,11 @@ export function App() {
         onToggleEmergency={handleToggleEmergency}
       />
 
-      <main className="flex-1 w-full p-4">
+      <main className="flex-1 w-full p-3 sm:p-4">
         {activeTab === 'live' ? (
-          <div className="grid grid-cols-12 gap-4 w-full max-w-[1440px] mx-auto h-[calc(100vh-88px)] min-h-[680px] max-h-[800px]">
+          <div className="grid grid-cols-12 gap-4 w-full max-w-[1440px] mx-auto lg:h-[calc(100vh-88px)] lg:min-h-[680px] lg:max-h-[800px]">
             {/* Left ~65% (8/12 cols): Interactive Floor Plan Canvas */}
-            <section className="col-span-12 lg:col-span-8 min-h-0 h-full">
+            <section className="col-span-12 lg:col-span-8 min-h-0 lg:h-full">
               <FloorPlanCanvas
                 floorPlan={activeFloorPlan}
                 selectedRoomId={selectedRoomId}
@@ -202,7 +202,7 @@ export function App() {
             </section>
 
             {/* Right ~35% (4/12 cols): Stacked CCTV Monitor + Guidance Engine */}
-            <section className="col-span-12 lg:col-span-4 flex flex-col gap-4 min-h-0 h-full">
+            <section className="col-span-12 lg:col-span-4 flex flex-col gap-4 min-h-0 lg:h-full">
               <CctvMonitorPanel
                 cameras={activeFloorPlan.cameras}
                 isEmergency={isEmergency}

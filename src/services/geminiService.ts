@@ -13,7 +13,7 @@ import {
 import { parseDataUrl } from '../utils/imageUtils';
 
 const PRIMARY_MODEL = 'gemini-3.8-flash';
-const MAX_ATTEMPTS = 3;
+const MAX_ATTEMPTS = 4;
 
 const API_KEY_STORAGE_KEY = 'saferoute_gemini_api_key';
 
@@ -61,7 +61,8 @@ async function generateContentWithRetry(
       if (!isTransientError(err) || attempt === MAX_ATTEMPTS) {
         throw formatGeminiError(err, 'Gemini request failed.');
       }
-      await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+      const delayMs = 1000 + attempt * 800 + Math.round(Math.random() * 400);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
   throw formatGeminiError(lastError, 'Gemini model is temporarily busy.');

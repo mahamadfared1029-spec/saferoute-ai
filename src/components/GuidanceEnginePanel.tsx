@@ -38,9 +38,12 @@ export const GuidanceEnginePanel: React.FC<GuidanceEnginePanelProps> = ({
 
   const buildAnnouncementText = useCallback(() => {
     if (!route) return '';
-    const stepsText = route.steps.map((s) => s.text).join(' ');
-    return `Attention. Emergency evacuation active on ${floorPlan.floorLabel}. Primary directive: ${route.originRoom.shortLabel} to ${route.exit.shortLabel}. ${stepsText}`;
-  }, [floorPlan.floorLabel, route]);
+    const bypassed = route.bypassedCameras[0];
+    const bypassNote = bypassed
+      ? `تنبيه: تم رصد عائق في ${bypassed.zoneName}، يرجى تجنب هذا الممر.`
+      : '';
+    return `تنبيه طوارئ. تم تفعيل خطة الإخلاء الآمن في ${floorPlan.hospitalName}، ${floorPlan.floorLabel}. التوجيه الرئيسي: التوجه من ${route.originRoom.shortLabel} إلى ${route.exit.shortLabel}. ${bypassNote} المسافة المقطوعة ${route.totalMeters} متراً، والوقت المقدر ${route.estimatedSeconds} ثانية. يرجى اتباع المسار الأخضر الآمن فوراً.`;
+  }, [floorPlan.hospitalName, floorPlan.floorLabel, route]);
 
   const stopSpeech = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -56,7 +59,20 @@ export const GuidanceEnginePanel: React.FC<GuidanceEnginePanelProps> = ({
 
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 0.98;
+
+    // Select a pure Arabic voice first to avoid mixed-language phonetics
+    const voices = window.speechSynthesis.getVoices();
+    const arabicVoice =
+      voices.find((v) => v.lang.toLowerCase() === 'ar-sa') ??
+      voices.find((v) => v.lang.toLowerCase().startsWith('ar'));
+    if (arabicVoice) {
+      utterance.voice = arabicVoice;
+      utterance.lang = arabicVoice.lang;
+    } else {
+      utterance.lang = 'ar-SA';
+    }
+
+    utterance.rate = 0.95;
     utterance.pitch = 1.0;
     setIsSpeaking(true);
     utterance.onend = () => setIsSpeaking(false);

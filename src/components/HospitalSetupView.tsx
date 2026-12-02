@@ -275,7 +275,7 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
     editingPlan.cameras.find((c) => c.id === selectedCameraId) ?? editingPlan.cameras[0] ?? null;
 
   return (
-    <div className="grid grid-cols-12 gap-4 w-full max-w-[1440px] mx-auto h-[calc(100vh-88px)] min-h-[680px] max-h-[800px]">
+    <div className="grid grid-cols-12 gap-4 w-full max-w-[1440px] mx-auto lg:h-[calc(100vh-88px)] lg:min-h-[680px] lg:max-h-[800px]">
       {/* LEFT COLUMN: Step 1 Upload & AI Analyze + Saved Floor Plans */}
       <section className="col-span-12 lg:col-span-4 flex flex-col gap-4 min-h-0">
         {/* Upload & Analyze Floor Plan Card */}
@@ -537,7 +537,7 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
       {/* RIGHT COLUMN: Step 2 Interactive Preview & Step 3 Camera Reference Photos */}
       <section className="col-span-12 lg:col-span-8 bg-white border border-[#E2E8F0] rounded-2xl shadow-sm p-4 flex flex-col gap-3 min-h-0">
         {/* Header & Pin Adjustment Toolbar */}
-        <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F1F5F9] shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#F1F5F9] shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h2 className="text-[15px] font-semibold text-[#0F172A] truncate">
