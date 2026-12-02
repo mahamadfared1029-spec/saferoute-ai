@@ -507,7 +507,7 @@ export async function analyzeFloorPlanImage(
   floorLabel: string
 ): Promise<FloorPlan> {
   const prompt = `You are an expert hospital safety architect and emergency evacuation planner.
-Inspect this hospital floor plan image carefully and extract a clean, connected evacuation graph using normalized percentage coordinates (0 to 100, where 0,0 is top-left and 100,100 is bottom-right).
+Inspect this hospital floor plan image carefully and extract a faithful, fully connected evacuation graph using normalized percentage coordinates (0 to 100, where 0,0 is top-left and 100,100 is bottom-right).
 
 Return ONLY valid JSON with this exact structure:
 {
@@ -515,7 +515,7 @@ Return ONLY valid JSON with this exact structure:
     { "id": "room-1", "name": "ICU", "type": "icu", "x": 20, "y": 35, "capacityNote": "Critical Care" }
   ],
   "exits": [
-    { "id": "exit-1", "name": "East Exit Ramp", "x": 92, "y": 50, "stretcherAccessible": true, "exitType": "ramp", "note": "Ground ramp" }
+    { "id": "exit-1", "name": "EXIT 1 (WEST RAMP)", "x": 6, "y": 50, "stretcherAccessible": true, "exitType": "ramp", "note": "Ground ramp" }
   ],
   "junctions": [
     { "id": "j-1", "name": "Central Hallway", "x": 50, "y": 50 }
@@ -529,11 +529,11 @@ Return ONLY valid JSON with this exact structure:
 }
 
 Rules:
-- Identify 4 to 8 major rooms/wards visible on the plan.
-- Identify all visible exits, stairwells, or ramps (at least 2 if visible).
-- Place corridor junctions along hallways so edges follow real hallways and never cut through walls.
-- Ensure every room can reach at least one exit through the edges graph (fully connected).
-- Recommend 4 CCTV camera positions along key corridors, each with a valid "linkedEdgeId" from "edges".
+- Read the blueprint carefully and detect ALL clearly labeled rooms, wards, and departments visible on the floor plan (typically 6 to 12 rooms/zones when labels are readable — do NOT stop early at 4 if more labeled areas exist).
+- Use the EXACT room, ward, or department names printed on the blueprint whenever legible (for example: "EMERGENCY (ER)", "ICU", "SURGERY", "PEDIATRICS", "CARDIOLOGY", "LABORATORY", "PHARMACY", "MAIN RECEPTION", "RECOVERY", etc.), placing each (x, y) accurately at the center of that room/department on the image.
+- Detect ALL visible exits, entrances, stairwells, and ramps around the perimeter with their EXACT printed names (for example: "EXIT 1 (WEST RAMP)", "EXIT 2 (NORTH)", "EXIT 3 (EAST STAIRS)", "EXIT 4 (SOUTH MAIN)") and accurate (x, y) coordinates right on the exit doorway/arrow. Set stretcherAccessible to false if labeled STAIRS, and true for ramps or main ground exits.
+- Place corridor junctions along the actual central hallways and intersections, and connect EVERY detected room and EVERY detected exit cleanly to the nearest corridor junctions so edges follow real hallways without cutting through walls and the graph is 100% connected.
+- Recommend 4 CCTV camera positions along key main corridors/intersections, each with a valid "linkedEdgeId" from "edges".
 - Keep all x and y numbers strictly between 2 and 98.`;
 
   const rawText = await runVisionOrText(prompt, {
