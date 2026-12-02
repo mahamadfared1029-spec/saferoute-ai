@@ -32,6 +32,16 @@ export interface AISettings {
   cloudModel: string;
 }
 
+function getEnvGroqKey(): string {
+  const k = import.meta.env.VITE_GROQ_API_KEY;
+  return typeof k === 'string' ? k.trim() : '';
+}
+
+function getEnvOpenRouterKey(): string {
+  const k = import.meta.env.VITE_OPENROUTER_API_KEY;
+  return typeof k === 'string' ? k.trim() : '';
+}
+
 export function getAISettings(): AISettings {
   try {
     const provider = (localStorage.getItem(PROVIDER_STORAGE_KEY) as AIProvider) || 'auto';
@@ -217,23 +227,30 @@ async function callOpenAICompatible(
     content.push({ type: 'image_url', image_url: { url: base64Image } });
   }
 
-  const body: Record<string, unknown> = {
-    model,
-    messages: [{ role: 'user', content }],
-    temperature: 0.2,
-  };
-  if (expectJson) {
-    body.response_format = { type: 'json_object' };
-  }
+  const makeRequest = async (useJsonFormat: boolean) => {
+    const body: Record<string, unknown> = {
+      model,
+      messages: [{ role: 'user', content }],
+      temperature: 0.2,
+    };
+    if (useJsonFormat) {
+      body.response_format = { type: 'json_object' };
+    }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(body),
-  });
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+  };
+
+  let res = await makeRequest(expectJson);
+  if (!res.ok && expectJson && res.status === 400) {
+    res = await makeRequest(false);
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
@@ -255,6 +272,9 @@ async function runVisionOrText(
   const { provider, cloudApiKey, cloudModel } = getAISettings();
   const { base64DataUrl, expectJson = false } = options;
 
+  const groqKey = (provider === 'groq' && cloudApiKey) || getEnvGroqKey();
+  const openRouterKey = (provider === 'openrouter' && cloudApiKey) || getEnvOpenRouterKey();
+
   if (provider === 'ollama') {
     return callOllama(prompt, base64DataUrl, expectJson);
   }
@@ -262,7 +282,7 @@ async function runVisionOrText(
   if (provider === 'groq') {
     return callOpenAICompatible(
       'https://api.groq.com/openai/v1/chat/completions',
-      cloudApiKey,
+      groqKey,
       cloudModel || 'meta-llama/llama-4-scout-17b-16e-instruct',
       prompt,
       base64DataUrl,
@@ -273,7 +293,7 @@ async function runVisionOrText(
   if (provider === 'openrouter') {
     return callOpenAICompatible(
       'https://openrouter.ai/api/v1/chat/completions',
-      cloudApiKey,
+      openRouterKey,
       cloudModel || 'qwen/qwen2.5-vl-32b-instruct:free',
       prompt,
       base64DataUrl,
@@ -303,40 +323,59 @@ async function runVisionOrText(
     return tryGemini();
   }
 
-  // Auto mode: try Gemini first; on quota/transient failure, try cloud key if set, else local Ollama
-  try {
-    return await tryGemini();
-  } catch (geminiErr) {
-    if (cloudApiKey) {
-      try {
-        const endpoint = cloudApiKey.startsWith('sk-or-')
-          ? 'https://openrouter.ai/api/v1/chat/completions'
-          : 'https://api.groq.com/openai/v1/chat/completions';
-        return await callOpenAICompatible(
-          endpoint,
-          cloudApiKey,
-          cloudModel,
-          prompt,
-          base64DataUrl,
-          expectJson
-        );
-      } catch {
-        // Fall through to Ollama
-      }
-    }
+  // Auto mode: Groq (fast free Llama 4 Vision) -> OpenRouter (:free) -> Gemini -> Ollama
+  let lastErr: unknown;
+  if (groqKey) {
     try {
-      return await callOllama(prompt, base64DataUrl, expectJson);
-    } catch {
-      throw geminiErr;
+      return await callOpenAICompatible(
+        'https://api.groq.com/openai/v1/chat/completions',
+        groqKey,
+        'meta-llama/llama-4-scout-17b-16e-instruct',
+        prompt,
+        base64DataUrl,
+        expectJson
+      );
+    } catch (err) {
+      lastErr = err;
     }
+  }
+
+  if (openRouterKey) {
+    try {
+      return await callOpenAICompatible(
+        'https://openrouter.ai/api/v1/chat/completions',
+        openRouterKey,
+        'qwen/qwen2.5-vl-32b-instruct:free',
+        prompt,
+        base64DataUrl,
+        expectJson
+      );
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (getApiKey()) {
+    try {
+      return await tryGemini();
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  try {
+    return await callOllama(prompt, base64DataUrl, expectJson);
+  } catch {
+    throw lastErr instanceof Error ? lastErr : new Error('No AI provider succeeded.');
   }
 }
 
 export function isGeminiConfigured(): boolean {
   const { provider, cloudApiKey } = getAISettings();
   if (provider === 'ollama') return true;
-  if (provider === 'groq' || provider === 'openrouter') return Boolean(cloudApiKey);
-  return Boolean(getApiKey() || cloudApiKey);
+  if (provider === 'groq') return Boolean(cloudApiKey || getEnvGroqKey());
+  if (provider === 'openrouter') return Boolean(cloudApiKey || getEnvOpenRouterKey());
+  return Boolean(getApiKey() || cloudApiKey || getEnvGroqKey() || getEnvOpenRouterKey());
 }
 
 function getClient(): GoogleGenAI {
