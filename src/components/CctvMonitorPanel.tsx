@@ -7,6 +7,7 @@ import {
   Video,
   VideoOff,
   ScanEye,
+  Sparkles,
 } from 'lucide-react';
 import { CameraNode, CameraStatus } from '../types/hospital';
 import { compressCorridorPhoto } from '../utils/imageUtils';
@@ -30,6 +31,7 @@ export const CctvMonitorPanel: React.FC<CctvMonitorPanelProps> = ({
 }) => {
   const visibleCameras = cameras.slice(0, 4);
   const [analyzingCamId, setAnalyzingCamId] = useState<string | null>(null);
+  const [isScanningAll, setIsScanningAll] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
 
   // Live Webcam CCTV state (one active live webcam feed at a time)
@@ -167,6 +169,70 @@ export const CctvMonitorPanel: React.FC<CctvMonitorPanelProps> = ({
     }
   };
 
+  const toDataUrlFromImageUrl = async (url: string): Promise<string> => {
+    if (url.startsWith('data:image/jpeg') || url.startsWith('data:image/png') || url.startsWith('data:image/webp')) {
+      return url;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Could not load camera frame for AI scan.'));
+      img.src = url;
+    });
+    const maxW = 480;
+    const scale = img.width > maxW ? maxW / img.width : 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.75);
+  };
+
+  const handleSmartScanAll = async () => {
+    if (isScanningAll) return;
+    setFeedError(null);
+    if (!isGeminiConfigured()) {
+      setFeedError('Configure an AI key in Hospital Setup to run Smart AI Scan.');
+      return;
+    }
+
+    setIsScanningAll(true);
+    try {
+      for (const cam of visibleCameras) {
+        if (liveCamId === cam.id && videoRef.current) {
+          await scanLiveFrame(cam);
+          continue;
+        }
+        const sourceUrl = cam.streamUrl?.trim() || cam.referencePhotos[0]?.url;
+        if (!sourceUrl) continue;
+
+        setAnalyzingCamId(cam.id);
+        try {
+          const dataUrl = await toDataUrlFromImageUrl(sourceUrl);
+          const result = await analyzeCameraFrame(dataUrl, cam.label, cam.zoneName);
+          onCameraAnalyzed(cam.id, result.status, dataUrl, result.summary);
+        } catch (camErr) {
+          // If remote streamUrl blocks CORS canvas read, fall back to reference photo if present
+          if (cam.streamUrl && cam.referencePhotos[0]?.url) {
+            const fallbackUrl = await toDataUrlFromImageUrl(cam.referencePhotos[0].url);
+            const result = await analyzeCameraFrame(fallbackUrl, cam.label, cam.zoneName);
+            onCameraAnalyzed(cam.id, result.status, fallbackUrl, result.summary);
+          } else {
+            throw camErr;
+          }
+        }
+      }
+    } catch (err) {
+      setFeedError(err instanceof Error ? err.message : 'Smart AI Scan encountered an error.');
+    } finally {
+      setAnalyzingCamId(null);
+      setIsScanningAll(false);
+    }
+  };
+
   return (
     <div className="bg-white border border-[#E2E8F0] rounded-2xl shadow-sm p-4 flex flex-col justify-between min-h-0 flex-1">
       {/* Header */}
@@ -185,9 +251,23 @@ export const CctvMonitorPanel: React.FC<CctvMonitorPanelProps> = ({
           </h2>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="bg-[#F1F5F9] text-[#64748B] text-[10px] font-mono font-semibold px-2 py-0.5 rounded">
-            {visibleCameras.length} FEEDS • 30 FPS
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={isScanningAll}
+            onClick={() => void handleSmartScanAll()}
+            title="Intelligently scan all hospital cameras with AI"
+            className="bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-[10.5px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+          >
+            {isScanningAll ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Sparkles className="w-3 h-3" />
+            )}
+            <span>{isScanningAll ? 'Scanning...' : 'Smart Scan All'}</span>
+          </button>
+          <span className="hidden sm:inline bg-[#F1F5F9] text-[#64748B] text-[10px] font-mono font-semibold px-2 py-0.5 rounded">
+            {visibleCameras.length} FEEDS
           </span>
           <span className="w-7 h-7 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-[#64748B]">
             <LayoutGrid className="w-3.5 h-3.5" />
@@ -205,7 +285,7 @@ export const CctvMonitorPanel: React.FC<CctvMonitorPanelProps> = ({
       <div className="grid grid-cols-2 gap-2.5 flex-1 min-h-0 my-1">
         {visibleCameras.map((cam) => {
           const isAlert = cam.status !== 'clear';
-          const photoUrl = cam.referencePhotos[0]?.url;
+          const photoUrl = cam.streamUrl?.trim() || cam.referencePhotos[0]?.url;
           const isScanning = analyzingCamId === cam.id;
           const isLive = liveCamId === cam.id;
 

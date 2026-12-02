@@ -40,9 +40,9 @@ export const GuidanceEnginePanel: React.FC<GuidanceEnginePanelProps> = ({
     if (!route) return '';
     const bypassed = route.bypassedCameras[0];
     const bypassNote = bypassed
-      ? `تنبيه: تم رصد عائق في ${bypassed.zoneName}، يرجى تجنب هذا الممر.`
+      ? `Warning: hazard detected in ${bypassed.zoneName}. Bypass this corridor.`
       : '';
-    return `تنبيه طوارئ. تم تفعيل خطة الإخلاء الآمن في ${floorPlan.hospitalName}، ${floorPlan.floorLabel}. التوجيه الرئيسي: التوجه من ${route.originRoom.shortLabel} إلى ${route.exit.shortLabel}. ${bypassNote} المسافة المقطوعة ${route.totalMeters} متراً، والوقت المقدر ${route.estimatedSeconds} ثانية. يرجى اتباع المسار الأخضر الآمن فوراً.`;
+    return `Attention. Emergency evacuation active at ${floorPlan.hospitalName}, ${floorPlan.floorLabel}. Primary directive: proceed from ${route.originRoom.shortLabel} to ${route.exit.shortLabel}. ${bypassNote} Estimated distance ${route.totalMeters} meters, transit time ${route.estimatedSeconds} seconds. Follow the green safe route immediately.`;
   }, [floorPlan.hospitalName, floorPlan.floorLabel, route]);
 
   const stopSpeech = useCallback(() => {
@@ -60,19 +60,19 @@ export const GuidanceEnginePanel: React.FC<GuidanceEnginePanelProps> = ({
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
 
-    // Select a pure Arabic voice first to avoid mixed-language phonetics
+    // Select a clear English voice
     const voices = window.speechSynthesis.getVoices();
-    const arabicVoice =
-      voices.find((v) => v.lang.toLowerCase() === 'ar-sa') ??
-      voices.find((v) => v.lang.toLowerCase().startsWith('ar'));
-    if (arabicVoice) {
-      utterance.voice = arabicVoice;
-      utterance.lang = arabicVoice.lang;
+    const englishVoice =
+      voices.find((v) => v.lang.toLowerCase() === 'en-us') ??
+      voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+    if (englishVoice) {
+      utterance.voice = englishVoice;
+      utterance.lang = englishVoice.lang;
     } else {
-      utterance.lang = 'ar-SA';
+      utterance.lang = 'en-US';
     }
 
-    utterance.rate = 0.95;
+    utterance.rate = 0.98;
     utterance.pitch = 1.0;
     setIsSpeaking(true);
     utterance.onend = () => setIsSpeaking(false);

@@ -14,6 +14,7 @@ import {
   Trash2,
   Upload,
   KeyRound,
+  Link2,
 } from 'lucide-react';
 import { CameraNode, ExitNode, FloorPlan, RoomNode } from '../types/hospital';
 import {
@@ -897,6 +898,25 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
                     <Move className="w-3 h-3 text-[#0D9488]" />
                     <span>Reposition ({selectedCamera.x}%, {selectedCamera.y}%)</span>
                   </button>
+                </div>
+
+                {/* Smart Hospital Camera Link (IP / Snapshot / Stream URL) */}
+                <div className="flex items-center gap-2 bg-white border border-[#E2E8F0] rounded-lg px-2.5 py-1.5">
+                  <Link2 className="w-3.5 h-3.5 text-[#0D9488] shrink-0" />
+                  <input
+                    type="url"
+                    value={selectedCamera.streamUrl ?? ''}
+                    onChange={(e) => {
+                      const updated = editingPlan.cameras.map((c) =>
+                        c.id === selectedCamera.id
+                          ? { ...c, streamUrl: e.target.value }
+                          : c
+                      );
+                      applyPlanUpdate({ ...editingPlan, cameras: updated });
+                    }}
+                    placeholder="Hospital Camera Stream / Snapshot URL (optional HTTP/MJPEG)"
+                    className="flex-1 text-[11.5px] text-[#0F172A] placeholder:text-[#94A3B8] bg-transparent focus:outline-none"
+                  />
                 </div>
 
                 <div className="text-[11.5px] text-[#64748B]">

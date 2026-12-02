@@ -70,6 +70,8 @@ export interface CameraNode {
   /** Cone direction in degrees (0 = right, 90 = down, 180 = left, 270 = up) */
   coneAngleDeg?: number;
   linkedEdgeId: string;
+  /** Optional Hospital IP / MJPEG / Snapshot URL for smart camera linking */
+  streamUrl?: string;
   referencePhotos: ReferencePhoto[];
   status: CameraStatus;
   lastAnalysis?: string;
