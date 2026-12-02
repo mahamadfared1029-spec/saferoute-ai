@@ -80,6 +80,8 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
   const [aiProvider, setAiProvider] = useState<AIProvider>(() => getAISettings().provider);
   const [ollamaUrl, setOllamaUrl] = useState<string>(() => getAISettings().ollamaUrl);
   const [ollamaModel, setOllamaModel] = useState<string>(() => getAISettings().ollamaModel);
+  const [cloudApiKey, setCloudApiKey] = useState<string>(() => getAISettings().cloudApiKey);
+  const [cloudModel, setCloudModel] = useState<string>(() => getAISettings().cloudModel);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -445,7 +447,7 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
             )}
           </div>
 
-          {/* AI Provider & Runtime Key / Ollama Config */}
+          {/* AI Provider & Runtime Key / Cloud / Ollama Config */}
           <div className="pt-2 border-t border-[#F1F5F9] flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5">
               <span className="text-[10.5px] font-semibold text-[#64748B] shrink-0">
@@ -456,17 +458,26 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
                 onChange={(e) => {
                   const next = e.target.value as AIProvider;
                   setAiProvider(next);
-                  saveAISettings({ provider: next });
+                  const nextModel =
+                    next === 'openrouter'
+                      ? 'qwen/qwen2.5-vl-32b-instruct:free'
+                      : next === 'groq'
+                      ? 'meta-llama/llama-4-scout-17b-16e-instruct'
+                      : cloudModel;
+                  setCloudModel(nextModel);
+                  saveAISettings({ provider: next, cloudModel: nextModel });
                 }}
                 className="flex-1 h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-medium text-[#0F172A] focus:outline-none focus:border-[#0D9488]"
               >
-                <option value="auto">Auto (Gemini → Ollama fallback)</option>
+                <option value="auto">Auto (Gemini → Groq/OpenRouter → Ollama)</option>
+                <option value="groq">Groq (Free Open-Source Llama Vision)</option>
+                <option value="openrouter">OpenRouter (Free Qwen/Llama Vision)</option>
                 <option value="ollama">Ollama (Local Open-Source • Unlimited)</option>
                 <option value="gemini">Gemini Cloud Only</option>
               </select>
             </div>
 
-            {aiProvider !== 'gemini' && (
+            {aiProvider === 'ollama' && (
               <div className="grid grid-cols-2 gap-1.5">
                 <input
                   type="text"
@@ -491,7 +502,36 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
               </div>
             )}
 
-            {aiProvider !== 'ollama' && (
+            {(aiProvider === 'groq' || aiProvider === 'openrouter' || aiProvider === 'auto') && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="password"
+                  value={cloudApiKey}
+                  onChange={(e) => {
+                    setCloudApiKey(e.target.value);
+                    saveAISettings({ cloudApiKey: e.target.value });
+                  }}
+                  placeholder={
+                    aiProvider === 'openrouter'
+                      ? 'OpenRouter Key (sk-or-...)'
+                      : 'Groq Key (gsk_...)'
+                  }
+                  className="h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#0D9488]"
+                />
+                <input
+                  type="text"
+                  value={cloudModel}
+                  onChange={(e) => {
+                    setCloudModel(e.target.value);
+                    saveAISettings({ cloudModel: e.target.value });
+                  }}
+                  placeholder="Model ID"
+                  className="h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#0F172A] focus:outline-none focus:border-[#0D9488]"
+                />
+              </div>
+            )}
+
+            {(aiProvider === 'gemini' || aiProvider === 'auto') && (
               <div className="flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                 <input

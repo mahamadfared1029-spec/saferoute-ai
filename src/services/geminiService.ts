@@ -19,13 +19,17 @@ const API_KEY_STORAGE_KEY = 'saferoute_gemini_api_key';
 const PROVIDER_STORAGE_KEY = 'saferoute_ai_provider';
 const OLLAMA_URL_STORAGE_KEY = 'saferoute_ollama_url';
 const OLLAMA_MODEL_STORAGE_KEY = 'saferoute_ollama_model';
+const CLOUD_KEY_STORAGE_KEY = 'saferoute_cloud_api_key';
+const CLOUD_MODEL_STORAGE_KEY = 'saferoute_cloud_model';
 
-export type AIProvider = 'auto' | 'gemini' | 'ollama';
+export type AIProvider = 'auto' | 'groq' | 'openrouter' | 'ollama' | 'gemini';
 
 export interface AISettings {
   provider: AIProvider;
   ollamaUrl: string;
   ollamaModel: string;
+  cloudApiKey: string;
+  cloudModel: string;
 }
 
 export function getAISettings(): AISettings {
@@ -33,9 +37,21 @@ export function getAISettings(): AISettings {
     const provider = (localStorage.getItem(PROVIDER_STORAGE_KEY) as AIProvider) || 'auto';
     const ollamaUrl = localStorage.getItem(OLLAMA_URL_STORAGE_KEY)?.trim() || 'http://localhost:11434';
     const ollamaModel = localStorage.getItem(OLLAMA_MODEL_STORAGE_KEY)?.trim() || 'llama3.2-vision';
-    return { provider, ollamaUrl, ollamaModel };
+    const cloudApiKey = localStorage.getItem(CLOUD_KEY_STORAGE_KEY)?.trim() || '';
+    const defaultCloudModel =
+      provider === 'openrouter'
+        ? 'qwen/qwen2.5-vl-32b-instruct:free'
+        : 'meta-llama/llama-4-scout-17b-16e-instruct';
+    const cloudModel = localStorage.getItem(CLOUD_MODEL_STORAGE_KEY)?.trim() || defaultCloudModel;
+    return { provider, ollamaUrl, ollamaModel, cloudApiKey, cloudModel };
   } catch {
-    return { provider: 'auto', ollamaUrl: 'http://localhost:11434', ollamaModel: 'llama3.2-vision' };
+    return {
+      provider: 'auto',
+      ollamaUrl: 'http://localhost:11434',
+      ollamaModel: 'llama3.2-vision',
+      cloudApiKey: '',
+      cloudModel: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    };
   }
 }
 
@@ -47,6 +63,14 @@ export function saveAISettings(settings: Partial<AISettings>): void {
     }
     if (settings.ollamaModel !== undefined) {
       localStorage.setItem(OLLAMA_MODEL_STORAGE_KEY, settings.ollamaModel.trim() || 'llama3.2-vision');
+    }
+    if (settings.cloudApiKey !== undefined) {
+      const k = settings.cloudApiKey.trim();
+      if (k) localStorage.setItem(CLOUD_KEY_STORAGE_KEY, k);
+      else localStorage.removeItem(CLOUD_KEY_STORAGE_KEY);
+    }
+    if (settings.cloudModel !== undefined) {
+      localStorage.setItem(CLOUD_MODEL_STORAGE_KEY, settings.cloudModel.trim());
     }
   } catch {
     // Ignore storage errors
@@ -174,15 +198,87 @@ async function callOllama(
   return text;
 }
 
+async function callOpenAICompatible(
+  endpoint: string,
+  apiKey: string,
+  model: string,
+  prompt: string,
+  base64Image?: string,
+  expectJson = false
+): Promise<string> {
+  if (!apiKey) {
+    throw new Error('Please enter your Groq / OpenRouter API key in Hospital Setup.');
+  }
+
+  const content: Array<{ type: string; text?: string; image_url?: { url: string } }> = [
+    { type: 'text', text: prompt },
+  ];
+  if (base64Image) {
+    content.push({ type: 'image_url', image_url: { url: base64Image } });
+  }
+
+  const body: Record<string, unknown> = {
+    model,
+    messages: [{ role: 'user', content }],
+    temperature: 0.2,
+  };
+  if (expectJson) {
+    body.response_format = { type: 'json_object' };
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    throw new Error(`API error (${res.status}): ${errText}`);
+  }
+
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const text = data.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error('Provider returned an empty response.');
+  return text;
+}
+
 async function runVisionOrText(
   prompt: string,
   options: { base64DataUrl?: string; expectJson?: boolean } = {}
 ): Promise<string> {
-  const { provider } = getAISettings();
+  const { provider, cloudApiKey, cloudModel } = getAISettings();
   const { base64DataUrl, expectJson = false } = options;
 
   if (provider === 'ollama') {
     return callOllama(prompt, base64DataUrl, expectJson);
+  }
+
+  if (provider === 'groq') {
+    return callOpenAICompatible(
+      'https://api.groq.com/openai/v1/chat/completions',
+      cloudApiKey,
+      cloudModel || 'meta-llama/llama-4-scout-17b-16e-instruct',
+      prompt,
+      base64DataUrl,
+      expectJson
+    );
+  }
+
+  if (provider === 'openrouter') {
+    return callOpenAICompatible(
+      'https://openrouter.ai/api/v1/chat/completions',
+      cloudApiKey,
+      cloudModel || 'qwen/qwen2.5-vl-32b-instruct:free',
+      prompt,
+      base64DataUrl,
+      expectJson
+    );
   }
 
   const tryGemini = async (): Promise<string> => {
@@ -207,10 +303,27 @@ async function runVisionOrText(
     return tryGemini();
   }
 
-  // Auto mode: try Gemini first; on quota/transient failure, try local Ollama
+  // Auto mode: try Gemini first; on quota/transient failure, try cloud key if set, else local Ollama
   try {
     return await tryGemini();
   } catch (geminiErr) {
+    if (cloudApiKey) {
+      try {
+        const endpoint = cloudApiKey.startsWith('sk-or-')
+          ? 'https://openrouter.ai/api/v1/chat/completions'
+          : 'https://api.groq.com/openai/v1/chat/completions';
+        return await callOpenAICompatible(
+          endpoint,
+          cloudApiKey,
+          cloudModel,
+          prompt,
+          base64DataUrl,
+          expectJson
+        );
+      } catch {
+        // Fall through to Ollama
+      }
+    }
     try {
       return await callOllama(prompt, base64DataUrl, expectJson);
     } catch {
@@ -220,9 +333,10 @@ async function runVisionOrText(
 }
 
 export function isGeminiConfigured(): boolean {
-  const { provider } = getAISettings();
+  const { provider, cloudApiKey } = getAISettings();
   if (provider === 'ollama') return true;
-  return Boolean(getApiKey());
+  if (provider === 'groq' || provider === 'openrouter') return Boolean(cloudApiKey);
+  return Boolean(getApiKey() || cloudApiKey);
 }
 
 function getClient(): GoogleGenAI {
