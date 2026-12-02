@@ -19,7 +19,8 @@ const API_KEY_STORAGE_KEY = 'saferoute_gemini_api_key';
 const PROVIDER_STORAGE_KEY = 'saferoute_ai_provider';
 const OLLAMA_URL_STORAGE_KEY = 'saferoute_ollama_url';
 const OLLAMA_MODEL_STORAGE_KEY = 'saferoute_ollama_model';
-const CLOUD_KEY_STORAGE_KEY = 'saferoute_cloud_api_key';
+const GROQ_KEY_STORAGE_KEY = 'saferoute_groq_api_key';
+const OPENROUTER_KEY_STORAGE_KEY = 'saferoute_openrouter_api_key';
 const CLOUD_MODEL_STORAGE_KEY = 'saferoute_cloud_model';
 
 export type AIProvider = 'auto' | 'groq' | 'openrouter' | 'ollama' | 'gemini';
@@ -28,7 +29,8 @@ export interface AISettings {
   provider: AIProvider;
   ollamaUrl: string;
   ollamaModel: string;
-  cloudApiKey: string;
+  groqApiKey: string;
+  openrouterApiKey: string;
   cloudModel: string;
 }
 
@@ -47,19 +49,19 @@ export function getAISettings(): AISettings {
     const provider = (localStorage.getItem(PROVIDER_STORAGE_KEY) as AIProvider) || 'auto';
     const ollamaUrl = localStorage.getItem(OLLAMA_URL_STORAGE_KEY)?.trim() || 'http://localhost:11434';
     const ollamaModel = localStorage.getItem(OLLAMA_MODEL_STORAGE_KEY)?.trim() || 'llama3.2-vision';
-    const cloudApiKey = localStorage.getItem(CLOUD_KEY_STORAGE_KEY)?.trim() || '';
+    const groqApiKey = localStorage.getItem(GROQ_KEY_STORAGE_KEY)?.trim() || '';
+    const openrouterApiKey = localStorage.getItem(OPENROUTER_KEY_STORAGE_KEY)?.trim() || '';
     const defaultCloudModel =
-      provider === 'openrouter'
-        ? 'google/gemma-4-31b-it:free'
-        : 'qwen/qwen3.8-27b';
+      provider === 'groq' ? 'qwen/qwen3.8-27b' : 'google/gemma-4-31b-it:free';
     const cloudModel = localStorage.getItem(CLOUD_MODEL_STORAGE_KEY)?.trim() || defaultCloudModel;
-    return { provider, ollamaUrl, ollamaModel, cloudApiKey, cloudModel };
+    return { provider, ollamaUrl, ollamaModel, groqApiKey, openrouterApiKey, cloudModel };
   } catch {
     return {
       provider: 'auto',
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'llama3.2-vision',
-      cloudApiKey: '',
+      groqApiKey: '',
+      openrouterApiKey: '',
       cloudModel: 'google/gemma-4-31b-it:free',
     };
   }
@@ -74,10 +76,15 @@ export function saveAISettings(settings: Partial<AISettings>): void {
     if (settings.ollamaModel !== undefined) {
       localStorage.setItem(OLLAMA_MODEL_STORAGE_KEY, settings.ollamaModel.trim() || 'llama3.2-vision');
     }
-    if (settings.cloudApiKey !== undefined) {
-      const k = settings.cloudApiKey.trim();
-      if (k) localStorage.setItem(CLOUD_KEY_STORAGE_KEY, k);
-      else localStorage.removeItem(CLOUD_KEY_STORAGE_KEY);
+    if (settings.groqApiKey !== undefined) {
+      const k = settings.groqApiKey.trim();
+      if (k) localStorage.setItem(GROQ_KEY_STORAGE_KEY, k);
+      else localStorage.removeItem(GROQ_KEY_STORAGE_KEY);
+    }
+    if (settings.openrouterApiKey !== undefined) {
+      const k = settings.openrouterApiKey.trim();
+      if (k) localStorage.setItem(OPENROUTER_KEY_STORAGE_KEY, k);
+      else localStorage.removeItem(OPENROUTER_KEY_STORAGE_KEY);
     }
     if (settings.cloudModel !== undefined) {
       localStorage.setItem(CLOUD_MODEL_STORAGE_KEY, settings.cloudModel.trim());
@@ -269,11 +276,12 @@ async function runVisionOrText(
   prompt: string,
   options: { base64DataUrl?: string; expectJson?: boolean } = {}
 ): Promise<string> {
-  const { provider, cloudApiKey, cloudModel } = getAISettings();
+  const { provider, groqApiKey, openrouterApiKey, cloudModel } = getAISettings();
   const { base64DataUrl, expectJson = false } = options;
 
-  const groqKey = (provider === 'groq' && cloudApiKey) || getEnvGroqKey();
-  const openRouterKey = (provider === 'openrouter' && cloudApiKey) || getEnvOpenRouterKey();
+  const groqKey = (groqApiKey.startsWith('gsk_') ? groqApiKey : '') || getEnvGroqKey();
+  const openRouterKey =
+    (openrouterApiKey.startsWith('sk-or-') ? openrouterApiKey : '') || getEnvOpenRouterKey();
 
   if (provider === 'ollama') {
     return callOllama(prompt, base64DataUrl, expectJson);
@@ -392,11 +400,13 @@ async function runVisionOrText(
 }
 
 export function isGeminiConfigured(): boolean {
-  const { provider, cloudApiKey } = getAISettings();
+  const { provider, groqApiKey, openrouterApiKey } = getAISettings();
   if (provider === 'ollama') return true;
-  if (provider === 'groq') return Boolean(cloudApiKey || getEnvGroqKey());
-  if (provider === 'openrouter') return Boolean(cloudApiKey || getEnvOpenRouterKey());
-  return Boolean(getApiKey() || cloudApiKey || getEnvGroqKey() || getEnvOpenRouterKey());
+  if (provider === 'groq') return Boolean(groqApiKey || getEnvGroqKey());
+  if (provider === 'openrouter') return Boolean(openrouterApiKey || getEnvOpenRouterKey());
+  return Boolean(
+    getApiKey() || groqApiKey || openrouterApiKey || getEnvGroqKey() || getEnvOpenRouterKey()
+  );
 }
 
 function getClient(): GoogleGenAI {

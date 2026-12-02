@@ -80,7 +80,10 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
   const [aiProvider, setAiProvider] = useState<AIProvider>(() => getAISettings().provider);
   const [ollamaUrl, setOllamaUrl] = useState<string>(() => getAISettings().ollamaUrl);
   const [ollamaModel, setOllamaModel] = useState<string>(() => getAISettings().ollamaModel);
-  const [cloudApiKey, setCloudApiKey] = useState<string>(() => getAISettings().cloudApiKey);
+  const [groqApiKey, setGroqApiKey] = useState<string>(() => getAISettings().groqApiKey);
+  const [openrouterApiKey, setOpenrouterApiKey] = useState<string>(
+    () => getAISettings().openrouterApiKey
+  );
   const [cloudModel, setCloudModel] = useState<string>(() => getAISettings().cloudModel);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -506,15 +509,21 @@ export const HospitalSetupView: React.FC<HospitalSetupViewProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 <input
                   type="password"
-                  value={cloudApiKey}
+                  value={aiProvider === 'groq' ? groqApiKey : openrouterApiKey}
                   onChange={(e) => {
-                    setCloudApiKey(e.target.value);
-                    saveAISettings({ cloudApiKey: e.target.value });
+                    const val = e.target.value;
+                    if (aiProvider === 'groq') {
+                      setGroqApiKey(val);
+                      saveAISettings({ groqApiKey: val });
+                    } else {
+                      setOpenrouterApiKey(val);
+                      saveAISettings({ openrouterApiKey: val });
+                    }
                   }}
                   placeholder={
-                    aiProvider === 'openrouter'
-                      ? 'OpenRouter Key (sk-or-...)'
-                      : 'Groq Key (gsk_...)'
+                    aiProvider === 'groq'
+                      ? 'Groq Key (gsk_...)'
+                      : 'OpenRouter Key (sk-or-...)'
                   }
                   className="h-7 px-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#0D9488]"
                 />
