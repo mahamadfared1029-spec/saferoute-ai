@@ -12,23 +12,18 @@ import {
 } from '../types/hospital';
 import { parseDataUrl } from '../utils/imageUtils';
 
-const MODEL_CANDIDATES = [
-  'gemini-3.8-flash',
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-] as const;
+const PRIMARY_MODEL = 'gemini-3.8-flash';
+const MAX_ATTEMPTS = 3;
 
 const API_KEY_STORAGE_KEY = 'saferoute_gemini_api_key';
 
-function isTransientOrModelError(err: unknown): boolean {
+function isTransientError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return (
     msg.includes('503') ||
     msg.includes('UNAVAILABLE') ||
     msg.includes('429') ||
     msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('404') ||
-    msg.includes('NOT_FOUND') ||
     msg.includes('high demand')
   );
 }
@@ -54,23 +49,22 @@ async function generateContentWithRetry(
   }
 ) {
   let lastError: unknown;
-  for (let i = 0; i < MODEL_CANDIDATES.length; i++) {
-    const model = MODEL_CANDIDATES[i];
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
       return await ai.models.generateContent({
-        model,
+        model: PRIMARY_MODEL,
         contents: params.contents,
         config: params.config,
       });
     } catch (err) {
       lastError = err;
-      if (!isTransientOrModelError(err) || i === MODEL_CANDIDATES.length - 1) {
+      if (!isTransientError(err) || attempt === MAX_ATTEMPTS) {
         throw formatGeminiError(err, 'Gemini request failed.');
       }
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
     }
   }
-  throw formatGeminiError(lastError, 'Gemini models are temporarily busy.');
+  throw formatGeminiError(lastError, 'Gemini model is temporarily busy.');
 }
 
 export function getRuntimeApiKey(): string {
