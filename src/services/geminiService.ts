@@ -13,9 +13,45 @@ import {
 import { parseDataUrl } from '../utils/imageUtils';
 
 const PRIMARY_MODEL = 'gemini-3.8-flash';
-const MAX_ATTEMPTS = 4;
+const MAX_ATTEMPTS = 2;
 
 const API_KEY_STORAGE_KEY = 'saferoute_gemini_api_key';
+const PROVIDER_STORAGE_KEY = 'saferoute_ai_provider';
+const OLLAMA_URL_STORAGE_KEY = 'saferoute_ollama_url';
+const OLLAMA_MODEL_STORAGE_KEY = 'saferoute_ollama_model';
+
+export type AIProvider = 'auto' | 'gemini' | 'ollama';
+
+export interface AISettings {
+  provider: AIProvider;
+  ollamaUrl: string;
+  ollamaModel: string;
+}
+
+export function getAISettings(): AISettings {
+  try {
+    const provider = (localStorage.getItem(PROVIDER_STORAGE_KEY) as AIProvider) || 'auto';
+    const ollamaUrl = localStorage.getItem(OLLAMA_URL_STORAGE_KEY)?.trim() || 'http://localhost:11434';
+    const ollamaModel = localStorage.getItem(OLLAMA_MODEL_STORAGE_KEY)?.trim() || 'llama3.2-vision';
+    return { provider, ollamaUrl, ollamaModel };
+  } catch {
+    return { provider: 'auto', ollamaUrl: 'http://localhost:11434', ollamaModel: 'llama3.2-vision' };
+  }
+}
+
+export function saveAISettings(settings: Partial<AISettings>): void {
+  try {
+    if (settings.provider) localStorage.setItem(PROVIDER_STORAGE_KEY, settings.provider);
+    if (settings.ollamaUrl !== undefined) {
+      localStorage.setItem(OLLAMA_URL_STORAGE_KEY, settings.ollamaUrl.trim() || 'http://localhost:11434');
+    }
+    if (settings.ollamaModel !== undefined) {
+      localStorage.setItem(OLLAMA_MODEL_STORAGE_KEY, settings.ollamaModel.trim() || 'llama3.2-vision');
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function isTransientError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -101,7 +137,91 @@ function getApiKey(): string | undefined {
   return undefined;
 }
 
+async function callOllama(
+  prompt: string,
+  base64Image?: string,
+  expectJson = false
+): Promise<string> {
+  const { ollamaUrl, ollamaModel } = getAISettings();
+  const cleanBase = ollamaUrl.replace(/\/+$/, '');
+  const message: { role: string; content: string; images?: string[] } = {
+    role: 'user',
+    content: prompt,
+  };
+  if (base64Image) {
+    message.images = [parseDataUrl(base64Image).data];
+  }
+
+  const res = await fetch(`${cleanBase}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: ollamaModel,
+      messages: [message],
+      stream: false,
+      ...(expectJson ? { format: 'json' } : {}),
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    throw new Error(`Ollama error (${res.status}): ${errText}`);
+  }
+
+  const data = (await res.json()) as { message?: { content?: string } };
+  const text = data.message?.content?.trim();
+  if (!text) throw new Error('Ollama returned an empty response.');
+  return text;
+}
+
+async function runVisionOrText(
+  prompt: string,
+  options: { base64DataUrl?: string; expectJson?: boolean } = {}
+): Promise<string> {
+  const { provider } = getAISettings();
+  const { base64DataUrl, expectJson = false } = options;
+
+  if (provider === 'ollama') {
+    return callOllama(prompt, base64DataUrl, expectJson);
+  }
+
+  const tryGemini = async (): Promise<string> => {
+    const ai = getClient();
+    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+    if (base64DataUrl) {
+      const { mimeType, data } = parseDataUrl(base64DataUrl);
+      parts.push({ inlineData: { mimeType, data } });
+    }
+    parts.push({ text: prompt });
+
+    const response = await generateContentWithRetry(ai, {
+      contents: [{ role: 'user', parts }],
+      config: expectJson ? { responseMimeType: 'application/json' } : undefined,
+    });
+    const text = response.text?.trim();
+    if (!text) throw new Error('Gemini returned an empty response.');
+    return text;
+  };
+
+  if (provider === 'gemini') {
+    return tryGemini();
+  }
+
+  // Auto mode: try Gemini first; on quota/transient failure, try local Ollama
+  try {
+    return await tryGemini();
+  } catch (geminiErr) {
+    try {
+      return await callOllama(prompt, base64DataUrl, expectJson);
+    } catch {
+      throw geminiErr;
+    }
+  }
+}
+
 export function isGeminiConfigured(): boolean {
+  const { provider } = getAISettings();
+  if (provider === 'ollama') return true;
   return Boolean(getApiKey());
 }
 
@@ -202,9 +322,6 @@ export async function analyzeFloorPlanImage(
   hospitalName: string,
   floorLabel: string
 ): Promise<FloorPlan> {
-  const ai = getClient();
-  const { mimeType, data } = parseDataUrl(base64DataUrl);
-
   const prompt = `You are an expert hospital safety architect and emergency evacuation planner.
 Inspect this hospital floor plan image carefully and extract a clean, connected evacuation graph using normalized percentage coordinates (0 to 100, where 0,0 is top-left and 100,100 is bottom-right).
 
@@ -235,25 +352,10 @@ Rules:
 - Recommend 4 CCTV camera positions along key corridors, each with a valid "linkedEdgeId" from "edges".
 - Keep all x and y numbers strictly between 2 and 98.`;
 
-  const response = await generateContentWithRetry(ai, {
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { inlineData: { mimeType, data } },
-          { text: prompt },
-        ],
-      },
-    ],
-    config: {
-      responseMimeType: 'application/json',
-    },
+  const rawText = await runVisionOrText(prompt, {
+    base64DataUrl,
+    expectJson: true,
   });
-
-  const rawText = response.text;
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response for floor plan analysis.');
-  }
 
   let parsed: RawGeminiFloorPlan;
   try {
@@ -450,9 +552,6 @@ export interface CorridorPhotoAnalysis {
 export async function describeCorridorPhoto(
   base64DataUrl: string
 ): Promise<CorridorPhotoAnalysis> {
-  const ai = getClient();
-  const { mimeType, data } = parseDataUrl(base64DataUrl);
-
   const prompt = `Inspect this hospital corridor, doorway, or hallway photo for emergency evacuation guidance.
 Return ONLY valid JSON:
 {
@@ -460,25 +559,10 @@ Return ONLY valid JSON:
   "stretcherAccessible": true
 }`;
 
-  const response = await generateContentWithRetry(ai, {
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { inlineData: { mimeType, data } },
-          { text: prompt },
-        ],
-      },
-    ],
-    config: {
-      responseMimeType: 'application/json',
-    },
+  const rawText = await runVisionOrText(prompt, {
+    base64DataUrl,
+    expectJson: true,
   });
-
-  const rawText = response.text;
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response for corridor photo analysis.');
-  }
 
   try {
     const parsed = JSON.parse(stripJsonFences(rawText)) as Partial<CorridorPhotoAnalysis>;
@@ -507,9 +591,6 @@ export async function analyzeCameraFrame(
   cameraLabel: string,
   zoneName: string
 ): Promise<CameraFrameAnalysis> {
-  const ai = getClient();
-  const { mimeType, data } = parseDataUrl(base64DataUrl);
-
   const prompt = `You are SafeRoute AI's hospital CCTV hazard detection model.
 Inspect this camera frame from ${cameraLabel} (${zoneName}).
 Classify the corridor state strictly as one of: "clear", "smoke", "fire", or "blocked".
@@ -519,25 +600,10 @@ Return ONLY valid JSON:
   "summary": "Short 1-sentence clinical observation (e.g., 'Active fire and dense smoke blocking corridor' or 'Corridor clear and unobstructed')."
 }`;
 
-  const response = await generateContentWithRetry(ai, {
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { inlineData: { mimeType, data } },
-          { text: prompt },
-        ],
-      },
-    ],
-    config: {
-      responseMimeType: 'application/json',
-    },
+  const rawText = await runVisionOrText(prompt, {
+    base64DataUrl,
+    expectJson: true,
   });
-
-  const rawText = response.text;
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response for CCTV frame analysis.');
-  }
 
   try {
     const parsed = JSON.parse(stripJsonFences(rawText)) as {
@@ -572,8 +638,6 @@ export async function askGuidanceAgent(
   routeMode: RouteMode,
   isEmergency: boolean
 ): Promise<string> {
-  const ai = getClient();
-
   const contextSummary = {
     hospital: `${floorPlan.hospitalName} — ${floorPlan.floorLabel}`,
     mode: isEmergency ? 'EVACUATION ACTIVE' : 'ALL CLEAR / STANDBY',
@@ -616,9 +680,6 @@ ${JSON.stringify(contextSummary)}
 OPERATOR QUESTION:
 ${question}`;
 
-  const response = await generateContentWithRetry(ai, {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-  });
-
-  return response.text?.trim() || 'Unable to generate guidance at this moment.';
+  const text = await runVisionOrText(prompt, { expectJson: false });
+  return text || 'Unable to generate guidance at this moment.';
 }
