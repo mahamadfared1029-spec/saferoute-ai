@@ -47,7 +47,7 @@ export function compressImageFile(
 }
 
 export function compressFloorPlanImage(file: File): Promise<string> {
-  return compressImageFile(file, 1280, 0.78);
+  return compressImageFile(file, 960, 0.72);
 }
 
 export function compressCorridorPhoto(file: File): Promise<string> {

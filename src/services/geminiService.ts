@@ -178,11 +178,32 @@ function getApiKey(): string | undefined {
   return undefined;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function callOllama(
   prompt: string,
   base64Image?: string,
   expectJson = false
 ): Promise<string> {
+  if (
+    typeof window !== 'undefined' &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
+  ) {
+    throw new Error('Local Ollama is only available on localhost.');
+  }
   const { ollamaUrl, ollamaModel } = getAISettings();
   const cleanBase = ollamaUrl.replace(/\/+$/, '');
   const message: { role: string; content: string; images?: string[] } = {
@@ -193,16 +214,20 @@ async function callOllama(
     message.images = [parseDataUrl(base64Image).data];
   }
 
-  const res = await fetch(`${cleanBase}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: ollamaModel,
-      messages: [message],
-      stream: false,
-      ...(expectJson ? { format: 'json' } : {}),
-    }),
-  });
+  const res = await fetchWithTimeout(
+    `${cleanBase}/api/chat`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: ollamaModel,
+        messages: [message],
+        stream: false,
+        ...(expectJson ? { format: 'json' } : {}),
+      }),
+    },
+    4000
+  );
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
@@ -239,23 +264,37 @@ async function callOpenAICompatible(
       model,
       messages: [{ role: 'user', content }],
       temperature: 0.2,
+      max_tokens: expectJson ? 2400 : 800,
     };
     if (useJsonFormat) {
       body.response_format = { type: 'json_object' };
     }
 
-    return fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    };
+    if (endpoint.includes('openrouter.ai')) {
+      headers['HTTP-Referer'] =
+        typeof window !== 'undefined'
+          ? window.location.origin
+          : 'https://saferoute-ai-chi.vercel.app';
+      headers['X-Title'] = 'SafeRoute AI';
+    }
+
+    return fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
+      25000
+    );
   };
 
   let res = await makeRequest(expectJson);
-  if (!res.ok && expectJson && res.status === 400) {
+  if (!res.ok && expectJson && (res.status === 400 || res.status === 422)) {
     res = await makeRequest(false);
   }
 
@@ -300,10 +339,14 @@ async function runVisionOrText(
 
   if (provider === 'openrouter') {
     const candidates = [
-      cloudModel || 'google/gemma-4-31b-it:free',
-      'google/gemma-4-26b-a4b-it:free',
       'nvidia/nemotron-3.5-super-vl:free',
+      'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+      'google/gemma-4-31b-it:free',
+      'google/gemma-4-26b-a4b-it:free',
     ];
+    if (cloudModel && !candidates.includes(cloudModel)) {
+      candidates.push(cloudModel);
+    }
     let lastOrErr: unknown;
     for (const m of candidates) {
       try {
@@ -365,9 +408,10 @@ async function runVisionOrText(
 
   if (openRouterKey) {
     for (const m of [
+      'nvidia/nemotron-3.5-super-vl:free',
+      'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
       'google/gemma-4-31b-it:free',
       'google/gemma-4-26b-a4b-it:free',
-      'nvidia/nemotron-3.5-super-vl:free',
     ]) {
       try {
         return await callOpenAICompatible(
@@ -426,10 +470,16 @@ function clampCoord(value: unknown, fallback = 50): number {
 }
 
 function stripJsonFences(raw: string): string {
-  return raw
+  const cleaned = raw
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+    return cleaned.slice(firstBrace, lastBrace + 1);
+  }
+  return cleaned;
 }
 
 interface RawGeminiFloorPlan {
