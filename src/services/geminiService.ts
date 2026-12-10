@@ -49,7 +49,7 @@ export function getAISettings(): AISettings {
     // Always route automatically across available configured providers
     const provider: AIProvider = 'auto';
     const ollamaUrl = localStorage.getItem(OLLAMA_URL_STORAGE_KEY)?.trim() || 'http://localhost:11434';
-    const ollamaModel = localStorage.getItem(OLLAMA_MODEL_STORAGE_KEY)?.trim() || 'llama3.2-vision';
+    const ollamaModel = localStorage.getItem(OLLAMA_MODEL_STORAGE_KEY)?.trim() || 'qwen2.5vl:3b';
     const groqApiKey = localStorage.getItem(GROQ_KEY_STORAGE_KEY)?.trim() || '';
     const openrouterApiKey = localStorage.getItem(OPENROUTER_KEY_STORAGE_KEY)?.trim() || '';
     const defaultCloudModel = 'google/gemma-4-31b-it:free';
@@ -59,7 +59,7 @@ export function getAISettings(): AISettings {
     return {
       provider: 'auto',
       ollamaUrl: 'http://localhost:11434',
-      ollamaModel: 'llama3.2-vision',
+      ollamaModel: 'qwen2.5vl:3b',
       groqApiKey: '',
       openrouterApiKey: '',
       cloudModel: 'google/gemma-4-31b-it:free',
@@ -74,7 +74,7 @@ export function saveAISettings(settings: Partial<AISettings>): void {
       localStorage.setItem(OLLAMA_URL_STORAGE_KEY, settings.ollamaUrl.trim() || 'http://localhost:11434');
     }
     if (settings.ollamaModel !== undefined) {
-      localStorage.setItem(OLLAMA_MODEL_STORAGE_KEY, settings.ollamaModel.trim() || 'llama3.2-vision');
+      localStorage.setItem(OLLAMA_MODEL_STORAGE_KEY, settings.ollamaModel.trim() || 'qwen2.5vl:3b');
     }
     if (settings.groqApiKey !== undefined) {
       const k = settings.groqApiKey.trim();
@@ -192,20 +192,46 @@ async function fetchWithTimeout(
   }
 }
 
+function pickInstalledOllamaModel(
+  models: Array<{ name?: string }>,
+  preferred: string
+): string {
+  const names = models.map((m) => m.name?.trim()).filter((n): n is string => Boolean(n));
+  if (names.length === 0) {
+    throw new Error('Ollama is running but no models are installed.');
+  }
+
+  const prefBase = preferred.split(':')[0].toLowerCase();
+  const exactOrPrefix =
+    names.find((n) => n.toLowerCase() === preferred.toLowerCase()) ??
+    names.find((n) => n.split(':')[0].toLowerCase() === prefBase);
+  if (exactOrPrefix) return exactOrPrefix;
+
+  const visionPriority = ['qwen2.5vl', 'gemma3', 'llava', 'moondream', 'minicpm-v', 'llama3.2-vision'];
+  for (const v of visionPriority) {
+    const match = names.find((n) => n.toLowerCase().includes(v));
+    if (match) return match;
+  }
+
+  return names[0];
+}
+
 async function callOllama(
   prompt: string,
   base64Image?: string,
   expectJson = false
 ): Promise<string> {
-  if (
-    typeof window !== 'undefined' &&
-    window.location.hostname !== 'localhost' &&
-    window.location.hostname !== '127.0.0.1'
-  ) {
-    throw new Error('Local Ollama is only available on localhost.');
-  }
   const { ollamaUrl, ollamaModel } = getAISettings();
   const cleanBase = ollamaUrl.replace(/\/+$/, '');
+
+  // Quick 1.5s probe so phones/browsers without local Ollama fail fast
+  const tagsRes = await fetchWithTimeout(`${cleanBase}/api/tags`, { method: 'GET' }, 1500);
+  if (!tagsRes.ok) {
+    throw new Error(`Ollama unavailable (${tagsRes.status}).`);
+  }
+  const tagsData = (await tagsRes.json()) as { models?: Array<{ name?: string }> };
+  const resolvedModel = pickInstalledOllamaModel(tagsData.models ?? [], ollamaModel);
+
   const message: { role: string; content: string; images?: string[] } = {
     role: 'user',
     content: prompt,
@@ -220,13 +246,13 @@ async function callOllama(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: ollamaModel,
+        model: resolvedModel,
         messages: [message],
         stream: false,
         ...(expectJson ? { format: 'json' } : {}),
       }),
     },
-    4000
+    120000
   );
 
   if (!res.ok) {
@@ -444,6 +470,12 @@ async function runVisionOrText(
 }
 
 export function isGeminiConfigured(): boolean {
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+  ) {
+    return true;
+  }
   const { provider, groqApiKey, openrouterApiKey } = getAISettings();
   if (provider === 'ollama') return true;
   if (provider === 'groq') return Boolean(groqApiKey || getEnvGroqKey());
