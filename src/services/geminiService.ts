@@ -236,6 +236,43 @@ async function raceFirstSuccess<T>(promises: Promise<T>[]): Promise<T> {
   });
 }
 
+function isLocalhostOrigin(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+  );
+}
+
+async function resolveOllamaEndpoint(ollamaUrl: string): Promise<{
+  cleanBase: string;
+  tagsData: { models?: Array<{ name?: string }> };
+}> {
+  const configuredBase = ollamaUrl.replace(/\/+$/, '');
+  const isDefaultLocal =
+    configuredBase === 'http://localhost:11434' ||
+    configuredBase === 'http://127.0.0.1:11434';
+
+  const candidates =
+    isLocalhostOrigin() && isDefaultLocal ? ['/ollama', configuredBase] : [configuredBase];
+
+  for (const base of candidates) {
+    try {
+      const tagsRes = await fetchWithTimeout(`${base}/api/tags`, { method: 'GET' }, 1500);
+      if (tagsRes.ok) {
+        const contentType = tagsRes.headers.get('content-type') ?? '';
+        if (contentType.includes('application/json') || base === configuredBase) {
+          const tagsData = (await tagsRes.json()) as { models?: Array<{ name?: string }> };
+          return { cleanBase: base, tagsData };
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  throw new Error('Ollama unavailable on localhost:11434.');
+}
+
 async function callOllama(
   prompt: string,
   base64Image?: string,
@@ -243,14 +280,7 @@ async function callOllama(
   maxTokens?: number
 ): Promise<string> {
   const { ollamaUrl, ollamaModel } = getAISettings();
-  const cleanBase = ollamaUrl.replace(/\/+$/, '');
-
-  // Quick 1.5s probe so phones/browsers without local Ollama fail fast
-  const tagsRes = await fetchWithTimeout(`${cleanBase}/api/tags`, { method: 'GET' }, 1500);
-  if (!tagsRes.ok) {
-    throw new Error(`Ollama unavailable (${tagsRes.status}).`);
-  }
-  const tagsData = (await tagsRes.json()) as { models?: Array<{ name?: string }> };
+  const { cleanBase, tagsData } = await resolveOllamaEndpoint(ollamaUrl);
   const resolvedModel = pickInstalledOllamaModel(tagsData.models ?? [], ollamaModel);
 
   const message: { role: string; content: string; images?: string[] } = {
@@ -454,9 +484,18 @@ async function runVisionOrText(
   }
 
   // Auto mode:
-  // - For text-only Q&A: fast Groq (qwen/qwen3.8-27b) first
+  // - On localhost, try local Ollama FIRST (fast 1.5s probe if stopped; unlimited qwen2.5vl:3b if running)
+  // - For text-only Q&A: fast Groq (qwen/qwen3.8-27b)
   // - For Vision (images): race all free OpenRouter vision models in parallel
   let lastErr: unknown;
+  if (isLocalhostOrigin()) {
+    try {
+      return await callOllama(prompt, base64DataUrl, expectJson, maxTokens);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
   if (!base64DataUrl && groqKey) {
     try {
       return await callOpenAICompatible(
