@@ -321,6 +321,13 @@ async function callOllama(
   const data = (await res.json()) as { message?: { content?: string } };
   const text = data.message?.content?.trim();
   if (!text) throw new Error('Ollama returned an empty response.');
+  if (expectJson) {
+    try {
+      JSON.parse(stripJsonFences(text));
+    } catch {
+      throw new Error('Ollama returned incomplete or invalid JSON.');
+    }
+  }
   return text;
 }
 
@@ -346,7 +353,7 @@ async function callOpenAICompatible(
   }
 
   const isOpenRouter = endpoint.includes('openrouter.ai');
-  const resolvedTimeout = timeoutMs ?? (base64Image ? 15000 : 8000);
+  const resolvedTimeout = timeoutMs ?? (base64Image ? 22000 : 8000);
 
   const makeRequest = async (useOptionalHints: boolean) => {
     const body: Record<string, unknown> = {
@@ -359,8 +366,8 @@ async function callOpenAICompatible(
       if (expectJson) {
         body.response_format = { type: 'json_object' };
       }
-      if (isOpenRouter && model.includes('nemotron')) {
-        body.reasoning = { effort: 'low' };
+      if (isOpenRouter) {
+        body.reasoning = { enabled: false };
       }
     }
 
@@ -402,6 +409,13 @@ async function callOpenAICompatible(
   };
   const text = data.choices?.[0]?.message?.content?.trim();
   if (!text) throw new Error('Provider returned an empty response.');
+  if (expectJson) {
+    try {
+      JSON.parse(stripJsonFences(text));
+    } catch {
+      throw new Error('Model returned incomplete or invalid JSON.');
+    }
+  }
   return text;
 }
 
@@ -455,7 +469,7 @@ async function runVisionOrText(
           base64DataUrl,
           expectJson,
           maxTokens,
-          14000
+          22000
         )
       )
     );
@@ -525,7 +539,7 @@ async function runVisionOrText(
             base64DataUrl,
             expectJson,
             maxTokens,
-            14000
+            22000
           )
         )
       );
@@ -691,7 +705,7 @@ Return ONLY valid JSON with this exact structure:
 }
 
 Rules:
-- Read the blueprint carefully and detect ALL clearly labeled rooms, wards, and departments visible on the floor plan (typically 6 to 12 rooms/zones when labels are readable — do NOT stop early at 4 if more labeled areas exist).
+- Read the blueprint carefully and detect 6 to 10 major labeled departments/wards visible on the floor plan (do NOT list individual numbered patient bays or tiny closets — focus on main named departments/zones).
 - Use the EXACT room, ward, or department names printed on the blueprint whenever legible (for example: "EMERGENCY (ER)", "ICU", "SURGERY", "PEDIATRICS", "CARDIOLOGY", "LABORATORY", "PHARMACY", "MAIN RECEPTION", "RECOVERY", etc.), placing each (x, y) accurately at the center of that room/department on the image.
 - Detect ALL visible exits, entrances, stairwells, and ramps around the perimeter with their EXACT printed names (for example: "EXIT 1 (WEST RAMP)", "EXIT 2 (NORTH)", "EXIT 3 (EAST STAIRS)", "EXIT 4 (SOUTH MAIN)") and accurate (x, y) coordinates right on the exit doorway/arrow. Set stretcherAccessible to false if labeled STAIRS, and true for ramps or main ground exits.
 - Place corridor junctions along the actual central hallways and intersections, and connect EVERY detected room and EVERY detected exit cleanly to the nearest corridor junctions so edges follow real hallways without cutting through walls and the graph is 100% connected.
@@ -701,14 +715,32 @@ Rules:
   const rawText = await runVisionOrText(prompt, {
     base64DataUrl,
     expectJson: true,
-    maxTokens: 1400,
+    maxTokens: 2600,
   });
 
   let parsed: RawGeminiFloorPlan;
   try {
     parsed = JSON.parse(stripJsonFences(rawText)) as RawGeminiFloorPlan;
   } catch {
-    throw new Error('Gemini returned invalid JSON. Please try analyzing again.');
+    throw new Error('AI returned invalid JSON for this floor plan. Please try analyzing again.');
+  }
+
+  // Auto-normalize 0..1000 coordinates returned by some vision models into 0..100 percentages
+  const allCoordValues: number[] = [];
+  for (const list of [parsed.rooms, parsed.exits, parsed.junctions, parsed.cameras]) {
+    for (const item of list ?? []) {
+      if (typeof item.x === 'number' && Number.isFinite(item.x)) allCoordValues.push(item.x);
+      if (typeof item.y === 'number' && Number.isFinite(item.y)) allCoordValues.push(item.y);
+    }
+  }
+  const maxCoord = allCoordValues.length > 0 ? Math.max(...allCoordValues) : 0;
+  if (maxCoord > 100 && maxCoord <= 1000) {
+    for (const list of [parsed.rooms, parsed.exits, parsed.junctions, parsed.cameras]) {
+      for (const item of list ?? []) {
+        if (typeof item.x === 'number') item.x = item.x / 10;
+        if (typeof item.y === 'number') item.y = item.y / 10;
+      }
+    }
   }
 
   const planId = `ai-${Date.now()}`;
