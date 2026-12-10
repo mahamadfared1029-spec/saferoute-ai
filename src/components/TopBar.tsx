@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldCheck, ChevronDown, User, AlertTriangle, RotateCcw } from 'lucide-react';
+import { ShieldCheck, ChevronDown, User, AlertTriangle, RotateCcw, BookOpen } from 'lucide-react';
 import { FloorPlan } from '../types/hospital';
 
 export type ActiveTab = 'live' | 'setup';
@@ -12,6 +12,7 @@ interface TopBarProps {
   onSelectTab: (tab: ActiveTab) => void;
   isEmergency: boolean;
   onToggleEmergency: () => void;
+  onOpenGuide: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -22,6 +23,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectTab,
   isEmergency,
   onToggleEmergency,
+  onOpenGuide,
 }) => {
   return (
     <header className="sticky top-0 z-40 w-full bg-white border-b border-[#E2E8F0] px-3 sm:px-6 py-2 lg:py-0 lg:h-14 flex flex-wrap items-center justify-between gap-2">
@@ -121,6 +123,16 @@ export const TopBar: React.FC<TopBarProps> = ({
               <span>Simulate Emergency</span>
             </>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenGuide}
+          title="Open Judge Demo Guide"
+          className="px-3 py-1.5 rounded-lg bg-[#F0FDFA] border border-[#CCFBF1] text-[#0D9488] hover:bg-[#CCFBF1]/60 text-[12.5px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>Guide</span>
         </button>
 
         <div

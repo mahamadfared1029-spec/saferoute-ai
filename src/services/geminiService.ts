@@ -10,7 +10,7 @@ import {
   RoomNode,
   RouteMode,
 } from '../types/hospital';
-import { parseDataUrl } from '../utils/imageUtils';
+import { downscaleDataUrl, parseDataUrl } from '../utils/imageUtils';
 
 const PRIMARY_MODEL = 'gemini-3.8-flash';
 const MAX_ATTEMPTS = 2;
@@ -216,10 +216,31 @@ function pickInstalledOllamaModel(
   return names[0];
 }
 
+async function raceFirstSuccess<T>(promises: Promise<T>[]): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (promises.length === 0) {
+      reject(new Error('No candidates to race.'));
+      return;
+    }
+    let remaining = promises.length;
+    let lastError: unknown;
+    for (const p of promises) {
+      p.then(resolve).catch((err) => {
+        lastError = err;
+        remaining -= 1;
+        if (remaining === 0) {
+          reject(lastError instanceof Error ? lastError : new Error('All providers failed.'));
+        }
+      });
+    }
+  });
+}
+
 async function callOllama(
   prompt: string,
   base64Image?: string,
-  expectJson = false
+  expectJson = false,
+  maxTokens?: number
 ): Promise<string> {
   const { ollamaUrl, ollamaModel } = getAISettings();
   const cleanBase = ollamaUrl.replace(/\/+$/, '');
@@ -237,7 +258,8 @@ async function callOllama(
     content: prompt,
   };
   if (base64Image) {
-    message.images = [parseDataUrl(base64Image).data];
+    const scaled = await downscaleDataUrl(base64Image, 512, 0.7);
+    message.images = [parseDataUrl(scaled).data];
   }
 
   const res = await fetchWithTimeout(
@@ -249,6 +271,12 @@ async function callOllama(
         model: resolvedModel,
         messages: [message],
         stream: false,
+        keep_alive: '30m',
+        options: {
+          temperature: 0.1,
+          num_ctx: 2048,
+          num_predict: maxTokens ?? (expectJson ? 900 : 240),
+        },
         ...(expectJson ? { format: 'json' } : {}),
       }),
     },
@@ -272,7 +300,9 @@ async function callOpenAICompatible(
   model: string,
   prompt: string,
   base64Image?: string,
-  expectJson = false
+  expectJson = false,
+  maxTokens?: number,
+  timeoutMs?: number
 ): Promise<string> {
   if (!apiKey) {
     throw new Error('Please enter your Groq / OpenRouter API key in Hospital Setup.');
@@ -285,22 +315,30 @@ async function callOpenAICompatible(
     content.push({ type: 'image_url', image_url: { url: base64Image } });
   }
 
-  const makeRequest = async (useJsonFormat: boolean) => {
+  const isOpenRouter = endpoint.includes('openrouter.ai');
+  const resolvedTimeout = timeoutMs ?? (base64Image ? 15000 : 8000);
+
+  const makeRequest = async (useOptionalHints: boolean) => {
     const body: Record<string, unknown> = {
       model,
       messages: [{ role: 'user', content }],
       temperature: 0.2,
-      max_tokens: expectJson ? 2400 : 800,
+      max_tokens: maxTokens ?? (expectJson ? 1200 : 300),
     };
-    if (useJsonFormat) {
-      body.response_format = { type: 'json_object' };
+    if (useOptionalHints) {
+      if (expectJson) {
+        body.response_format = { type: 'json_object' };
+      }
+      if (isOpenRouter && model.includes('nemotron')) {
+        body.reasoning = { effort: 'low' };
+      }
     }
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     };
-    if (endpoint.includes('openrouter.ai')) {
+    if (isOpenRouter) {
       headers['HTTP-Referer'] =
         typeof window !== 'undefined'
           ? window.location.origin
@@ -315,12 +353,12 @@ async function callOpenAICompatible(
         headers,
         body: JSON.stringify(body),
       },
-      25000
+      resolvedTimeout
     );
   };
 
-  let res = await makeRequest(expectJson);
-  if (!res.ok && expectJson && (res.status === 400 || res.status === 422)) {
+  let res = await makeRequest(true);
+  if (!res.ok && (res.status === 400 || res.status === 422)) {
     res = await makeRequest(false);
   }
 
@@ -339,17 +377,17 @@ async function callOpenAICompatible(
 
 async function runVisionOrText(
   prompt: string,
-  options: { base64DataUrl?: string; expectJson?: boolean } = {}
+  options: { base64DataUrl?: string; expectJson?: boolean; maxTokens?: number } = {}
 ): Promise<string> {
   const { provider, groqApiKey, openrouterApiKey, cloudModel } = getAISettings();
-  const { base64DataUrl, expectJson = false } = options;
+  const { base64DataUrl, expectJson = false, maxTokens } = options;
 
   const groqKey = (groqApiKey.startsWith('gsk_') ? groqApiKey : '') || getEnvGroqKey();
   const openRouterKey =
     (openrouterApiKey.startsWith('sk-or-') ? openrouterApiKey : '') || getEnvOpenRouterKey();
 
   if (provider === 'ollama') {
-    return callOllama(prompt, base64DataUrl, expectJson);
+    return callOllama(prompt, base64DataUrl, expectJson, maxTokens);
   }
 
   if (provider === 'groq') {
@@ -359,36 +397,38 @@ async function runVisionOrText(
       cloudModel || 'qwen/qwen3.8-27b',
       prompt,
       base64DataUrl,
-      expectJson
+      expectJson,
+      maxTokens,
+      8000
     );
   }
 
+  const openRouterCandidates = [
+    'nvidia/nemotron-3.5-super-vl:free',
+    'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+    'google/gemma-4-31b-it:free',
+    'google/gemma-4-26b-a4b-it:free',
+  ];
+
   if (provider === 'openrouter') {
-    const candidates = [
-      'nvidia/nemotron-3.5-super-vl:free',
-      'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
-      'google/gemma-4-31b-it:free',
-      'google/gemma-4-26b-a4b-it:free',
-    ];
-    if (cloudModel && !candidates.includes(cloudModel)) {
-      candidates.push(cloudModel);
-    }
-    let lastOrErr: unknown;
-    for (const m of candidates) {
-      try {
-        return await callOpenAICompatible(
+    const candidates =
+      cloudModel && !openRouterCandidates.includes(cloudModel)
+        ? [cloudModel, ...openRouterCandidates]
+        : openRouterCandidates;
+    return raceFirstSuccess(
+      candidates.map((m) =>
+        callOpenAICompatible(
           'https://openrouter.ai/api/v1/chat/completions',
           openRouterKey,
           m,
           prompt,
           base64DataUrl,
-          expectJson
-        );
-      } catch (err) {
-        lastOrErr = err;
-      }
-    }
-    throw lastOrErr instanceof Error ? lastOrErr : new Error('OpenRouter free vision models failed.');
+          expectJson,
+          maxTokens,
+          14000
+        )
+      )
+    );
   }
 
   const tryGemini = async (): Promise<string> => {
@@ -414,8 +454,8 @@ async function runVisionOrText(
   }
 
   // Auto mode:
-  // - For text-only Q&A: try Groq (qwen/qwen3.8-27b) first
-  // - For Vision (images): try OpenRouter free vision models first
+  // - For text-only Q&A: fast Groq (qwen/qwen3.8-27b) first
+  // - For Vision (images): race all free OpenRouter vision models in parallel
   let lastErr: unknown;
   if (!base64DataUrl && groqKey) {
     try {
@@ -425,7 +465,9 @@ async function runVisionOrText(
         'qwen/qwen3.8-27b',
         prompt,
         undefined,
-        expectJson
+        expectJson,
+        maxTokens ?? 260,
+        8000
       );
     } catch (err) {
       lastErr = err;
@@ -433,24 +475,23 @@ async function runVisionOrText(
   }
 
   if (openRouterKey) {
-    for (const m of [
-      'nvidia/nemotron-3.5-super-vl:free',
-      'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
-      'google/gemma-4-31b-it:free',
-      'google/gemma-4-26b-a4b-it:free',
-    ]) {
-      try {
-        return await callOpenAICompatible(
-          'https://openrouter.ai/api/v1/chat/completions',
-          openRouterKey,
-          m,
-          prompt,
-          base64DataUrl,
-          expectJson
-        );
-      } catch (err) {
-        lastErr = err;
-      }
+    try {
+      return await raceFirstSuccess(
+        openRouterCandidates.map((m) =>
+          callOpenAICompatible(
+            'https://openrouter.ai/api/v1/chat/completions',
+            openRouterKey,
+            m,
+            prompt,
+            base64DataUrl,
+            expectJson,
+            maxTokens,
+            14000
+          )
+        )
+      );
+    } catch (err) {
+      lastErr = err;
     }
   }
 
@@ -463,7 +504,7 @@ async function runVisionOrText(
   }
 
   try {
-    return await callOllama(prompt, base64DataUrl, expectJson);
+    return await callOllama(prompt, base64DataUrl, expectJson, maxTokens);
   } catch {
     throw lastErr instanceof Error ? lastErr : new Error('No AI provider succeeded.');
   }
@@ -621,6 +662,7 @@ Rules:
   const rawText = await runVisionOrText(prompt, {
     base64DataUrl,
     expectJson: true,
+    maxTokens: 1400,
   });
 
   let parsed: RawGeminiFloorPlan;
@@ -828,6 +870,7 @@ Return ONLY valid JSON:
   const rawText = await runVisionOrText(prompt, {
     base64DataUrl,
     expectJson: true,
+    maxTokens: 220,
   });
 
   try {
@@ -869,6 +912,7 @@ Return ONLY valid JSON:
   const rawText = await runVisionOrText(prompt, {
     base64DataUrl,
     expectJson: true,
+    maxTokens: 200,
   });
 
   try {
@@ -946,6 +990,6 @@ ${JSON.stringify(contextSummary)}
 OPERATOR QUESTION:
 ${question}`;
 
-  const text = await runVisionOrText(prompt, { expectJson: false });
+  const text = await runVisionOrText(prompt, { expectJson: false, maxTokens: 260 });
   return text || 'Unable to generate guidance at this moment.';
 }
